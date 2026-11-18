@@ -1,0 +1,49 @@
+# SCS Quiz Builder + Survey — Shopify custom app (SCS store only).
+# client_id is filled in by `shopify app config link`.
+client_id = ""
+name = "SCS Quiz Builder"
+application_url = "https://example-app-url.ngrok.app"
+embedded = true
+
+[access_scopes]
+# Minimum scopes per docs.md §5.7
+scopes = "read_products,read_orders,write_orders,read_customers,write_customers"
+
+[auth]
+redirect_urls = ["https://example-app-url.ngrok.app/auth"]
+
+[webhooks]
+api_version = "2026-10"
+
+  # Attribution: match orders to quiz sessions (docs.md §5.5)
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/orders_create"
+  topics = ["orders/create"]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/app/uninstalled"
+  topics = ["app/uninstalled"]
+
+  [[webhooks.subscriptions]]
+  topics = ["app/scopes_update"]
+  uri = "/webhooks/app/scopes_update"
+
+  # Mandatory privacy compliance topics (docs.md §5.10)
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/data_request"
+  compliance_topics = ["customers/data_request"]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/customers/redact"
+  compliance_topics = ["customers/redact"]
+
+  [[webhooks.subscriptions]]
+  uri = "/webhooks/shop/redact"
+  compliance_topics = ["shop/redact"]
+
+[pos]
+embedded = false
+
+[build]
+automatically_update_urls_on_dev = true
+include_config_on_deploy = true

@@ -1,0 +1,75 @@
+{%- comment -%}
+  SCS Quiz Builder — storefront app block.
+
+  Merchants drop this block on any template (e.g. a dedicated
+  /pages/pet-quiz page template) and set the quiz slug. The vanilla-JS
+  runtime (assets/quiz-runtime.js) mounts into the container below and
+  renders the full multi-step quiz. If the quiz is unavailable the
+  container stays empty — the block never breaks the page.
+{%- endcomment -%}
+
+{%- if block.settings.app_url != blank -%}
+  <script>window.__SCS_QUIZ_APP_URL__ = window.__SCS_QUIZ_APP_URL__ || {{ block.settings.app_url | json }};</script>
+{%- endif -%}
+
+{%- if block.settings.heading != blank -%}
+  <h2 class="scs-quiz-block-heading">{{ block.settings.heading | escape }}</h2>
+{%- endif -%}
+
+<div
+  data-scs-quiz
+  data-slug="{{ block.settings.quiz_slug | escape }}"
+  data-theme="{{ block.settings.theme }}"
+  data-shop="{{ shop.permanent_domain }}"
+  {%- if block.settings.app_url != blank %}
+    data-app-url="{{ block.settings.app_url | escape }}"
+  {%- endif %}
+></div>
+
+{{ 'quiz-runtime.js' | asset_url | script_tag }}
+
+{% schema %}
+{
+  "name": "SCS Quiz",
+  "target": "content",
+  "settings": [
+    {
+      "type": "text",
+      "id": "quiz_slug",
+      "label": "Quiz slug",
+      "info": "The slug of the published quiz in SCS Quiz Builder, e.g. pet-suite. Required — the quiz will not render without it."
+    },
+    {
+      "type": "text",
+      "id": "heading",
+      "label": "Heading",
+      "info": "Optional heading shown above the quiz."
+    },
+    {
+      "type": "select",
+      "id": "theme",
+      "label": "Color theme",
+      "default": "light",
+      "options": [
+        { "value": "light", "label": "Light" },
+        { "value": "dark", "label": "Dark" }
+      ]
+    },
+    {
+      "type": "text",
+      "id": "app_url",
+      "label": "App URL",
+      "info": "Public base URL of the SCS Quiz Builder app (e.g. https://quiz.example.com). Leave blank to use the runtime's built-in default."
+    }
+  ],
+  "presets": [
+    {
+      "name": "SCS Quiz",
+      "settings": {
+        "quiz_slug": "",
+        "theme": "light"
+      }
+    }
+  ]
+}
+{% endschema %}

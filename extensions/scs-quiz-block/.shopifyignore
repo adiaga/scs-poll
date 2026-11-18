@@ -1,0 +1,10 @@
+# Shopify CLI reads this file when bundling the theme app extension.
+# Theme app extensions may only contain assets/, blocks/, locales/, snippets/
+# in the deployed bundle — sources and tooling stay in the repo but are
+# excluded from the extension payload (see Shopify CLI .shopifyignore docs).
+src/*
+test/*
+node_modules/*
+build.mjs
+tsconfig.json
+README.md

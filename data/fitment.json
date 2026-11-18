@@ -1,0 +1,22 @@
+{
+  "_comment": "Stand-in for the SCS fitment feed (docs.md §4.2: reuse the Elevate YMM Lite source, task 86bb70x8g). Replace this file + app/lib/fitment.ts with the real feed wiring before launch. Never shows fit claims; copy stays brand-approved.",
+  "years": [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015],
+  "makesByYear": {
+    "2021": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"],
+    "2020": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"],
+    "2019": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"],
+    "2022": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"],
+    "2023": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"],
+    "2024": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"],
+    "2025": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"],
+    "2026": ["Ford", "Chevrolet", "RAM", "Toyota", "GMC", "Jeep"]
+  },
+  "modelsByYearMake": {
+    "2021|Ford": ["F-150", "F-250", "Explorer", "Bronco"],
+    "2021|Chevrolet": ["Silverado 1500", "Silverado 2500", "Tahoe", "Suburban"],
+    "2021|RAM": ["1500", "2500", "Promaster"],
+    "2021|Toyota": ["Tundra", "Tacoma", "4Runner", "Highlander"],
+    "2021|GMC": ["Sierra 1500", "Sierra 2500", "Yukon"],
+    "2021|Jeep": ["Grand Cherokee", "Wrangler", "Gladiator"]
+  }
+}

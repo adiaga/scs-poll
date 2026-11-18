@@ -1,0 +1,55 @@
+# SCS Quiz Builder — post-purchase survey (checkout UI extension).
+#
+# Surface + API verified against the 2026-10 docs:
+#   https://shopify.dev/docs/api/checkout-ui-extensions/latest
+#   https://shopify.dev/docs/api/customer-account-ui-extensions/latest
+#
+# NOTE on targets: the Order status page is NO LONGER a checkout UI extension
+# target. `purchase.order-status.block.render` is gone from the current
+# checkout targets list; Shopify moved the Order status surface to customer
+# account UI extensions (`customer-account.order-status.block.render`). This
+# matches Shopify's own post-checkout survey example:
+#   https://github.com/Shopify/example-checkout--order-status--preact
+api_version = "2026-10"
+
+[[extensions]]
+type = "ui_extension"
+name = "SCS Post-Purchase Survey"
+handle = "scs-thankyou-survey"
+uid = "c7ee916c-7971-9749-9dca-c293088f560300b51f93"
+description = "Post-purchase survey on the Thank you and Order status pages. Configure the survey slug and app URL in the checkout editor."
+
+  [[extensions.targeting]]
+  target = "purchase.thank-you.block.render"
+  module = "./src/Checkout.tsx"
+  # Optional: where the block appears when first added in the checkout editor.
+  # Valid Thank you refs: ORDER_STATUS1-3, ORDER_SUMMARY1-3.
+  default_placement = "ORDER_STATUS1"
+
+  [[extensions.targeting]]
+  target = "customer-account.order-status.block.render"
+  module = "./src/OrderStatus.tsx"
+  # Valid Order status refs: PAGE_TITLE, ORDER_STATUS1-3, ORDER_SUMMARY1-3.
+  default_placement = "ORDER_STATUS1"
+
+# The extension fetches the survey definition and posts each answer to the
+# SCS Quiz Builder backend. Requires the network access capability (enable it
+# once in the Dev Dashboard: Apps > Settings > Access requests) and the
+# backend must answer with `Access-Control-Allow-Origin: *`.
+[extensions.capabilities]
+network_access = true
+
+# Merchant-configurable in the checkout & accounts editor. All settings are
+# optional; the code has defaults/fallbacks for each.
+[extensions.settings]
+  [[extensions.settings.fields]]
+  key = "survey_slug"
+  type = "single_line_text_field"
+  name = "Survey slug"
+  description = "Slug of the published SCS survey to show (e.g. hdyhau). Falls back to hdyhau when empty."
+
+  [[extensions.settings.fields]]
+  key = "app_url"
+  type = "single_line_text_field"
+  name = "App URL"
+  description = "Base URL of the SCS Quiz Builder backend, e.g. https://scs-quiz.example.com. Leave empty to use the build-time APP_PUBLIC_BASE_URL."

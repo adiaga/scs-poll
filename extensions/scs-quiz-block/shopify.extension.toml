@@ -1,0 +1,4 @@
+# SCS Quiz Builder — theme app extension manifest.
+# Minimal format per https://shopify.dev/docs/apps/build/online-store/theme-app-extensions/configuration
+name = "SCS Quiz"
+type = "theme"

@@ -1,0 +1,174 @@
+// SCS Quiz Builder + Survey — data model per docs.md §5.3
+// Postgres (Neon / Vercel Postgres). PII (email/phone) lives only on
+// quiz_session and must be encrypted at rest (see app/lib/pii.ts); analytics
+// tables reference ids only.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Shopify app session (required by @shopify/shopify-app-session-storage-prisma)
+// ---------------------------------------------------------------------------
+
+model Session {
+  id                  String    @id
+  shop                String
+  state               String
+  isOnline           Boolean   @default(false)
+  scope               String?
+  expires             DateTime?
+  accessToken         String
+  userId              BigInt?
+  firstName           String?
+  lastName            String?
+  email               String?
+  accountOwner       Boolean   @default(false)
+  locale              String?
+  collaborator       Boolean?  @default(false)
+  emailVerified      Boolean?  @default(false)
+  refreshToken        String?
+  refreshTokenExpires DateTime?
+}
+
+// ---------------------------------------------------------------------------
+// Quiz / survey domain
+// ---------------------------------------------------------------------------
+
+model Quiz {
+  id        String        @id @default(cuid())
+  shop      String
+  type      String // quiz | survey
+  name      String
+  slug      String        @unique
+  status    String        @default("draft") // draft | live | paused | archived
+  placement String        @default("page") // page | section | thank_you | order_status
+  createdBy String?
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  versions  QuizVersion[]
+
+  @@index([shop, status])
+}
+
+model QuizVersion {
+  id           String    @id @default(cuid())
+  quizId       String
+  quiz         Quiz      @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  version      Int
+  definition   Json
+  mapping      Json?
+  qaChecklist  Json?
+  publishedAt  DateTime?
+  publishedBy  String?
+  createdAt    DateTime  @default(now())
+
+  @@unique([quizId, version])
+}
+
+model QuizSession {
+  id               String    @id @default(uuid())
+  quizId           String
+  quizVersionId    String?
+  variantId        String?
+  variantLabel     String?
+  anonId           String
+  shopifyCustomerId String?
+  klaviyoProfileId String?
+  // PII — encrypted at rest before storage (app/lib/pii.ts). Never logged.
+  emailEnc         String?
+  emailHash        String?
+  phoneEnc         String?
+  shop             String
+  orderId          String?
+  startedAt        DateTime  @default(now())
+  lastStepId       String?
+  completedAt      DateTime?
+  abandonedFiredAt DateTime?
+  utmSource        String?
+  utmMedium        String?
+  utmCampaign      String?
+  utmContent       String?
+  utmTerm          String?
+  referrer         String?
+  landingUrl       String?
+  device           String?
+  browser          String?
+  country          String?
+  ipHash           String?
+  answers          Answer[]
+  events           Event[]
+  recommendations   Recommendation[]
+  consents         ConsentLog[]
+  attributions     Attribution[]
+
+  @@index([quizId, startedAt])
+  @@index([shop, orderId])
+  @@index([emailHash])
+}
+
+model Answer {
+  id           String     @id @default(cuid())
+  sessionId    String
+  session      QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId   String
+  stepId       String
+  value        Json
+  answeredAt   DateTime   @default(now())
+  timeOnStepMs Int?
+
+  @@unique([sessionId, questionId])
+  @@index([sessionId])
+}
+
+model Event {
+  id        String      @id @default(cuid())
+  sessionId String
+  session   QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  type      String
+  stepId    String?
+  ts        DateTime    @default(now())
+
+  @@index([sessionId, ts])
+  @@index([type, ts])
+}
+
+model Recommendation {
+  id         String      @id @default(cuid())
+  sessionId  String
+  session    QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  productIds String[]
+  ruleId     String?
+  createdAt  DateTime    @default(now())
+
+  @@index([sessionId])
+}
+
+model Attribution {
+  id           String      @id @default(cuid())
+  sessionId    String
+  session      QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  orderId      String
+  orderTotal   String?
+  method       String // line_item_property | cart_attribute | customer_match | email_match
+  attributedAt DateTime    @default(now())
+
+  @@unique([sessionId, orderId])
+}
+
+model ConsentLog {
+  id                 String      @id @default(cuid())
+  sessionId          String
+  session            QuizSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  channel            String // email | sms
+  consentTextVersion String
+  ipHash             String?
+  ts                 DateTime    @default(now())
+
+  @@index([sessionId])
+}
