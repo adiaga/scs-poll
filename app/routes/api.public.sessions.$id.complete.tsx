@@ -31,7 +31,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ params, request }: ActionFunctionArgs) {
-  const rl = limitBySession(params.id!, "complete", 20, 1);
+  const rl = await limitBySession(params.id!, "complete", 20, 1);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSec);
 
   const body = await readJson<{ endScreenId?: string }>(request);
@@ -113,9 +113,10 @@ export async function action({ params, request }: ActionFunctionArgs) {
   // Klaviyo Completed event (best-effort, email known via lead step).
   const email = decryptPII(session.emailEnc);
   if (email && process.env.KLAVIYO_PRIVATE_API_KEY) {
+    const propertyNames = def.settings?.propertyNames;
     void updateProfileProperties(
       email,
-      answerProperties(quiz.name, answers),
+      answerProperties(quiz.name, answers, propertyNames),
     ).catch(() => {});
     void trackEvent({
       name: klaviyoEventNames.quizComplete,
@@ -124,7 +125,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
         quiz: quiz.slug,
         variant: session.variantLabel,
         session_ref: sessionRef(session.id),
-        answers: answerProperties(quiz.name, answers),
+        answers: answerProperties(quiz.name, answers, propertyNames),
         recommended_products: products.map((p) => p.title),
         results_url: response.resultsUrl,
         discount_code: response.discountCode ?? null,

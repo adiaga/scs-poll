@@ -37,6 +37,10 @@ function OrderStatusSurvey() {
         shopDomain: shopify.shop.myshopifyDomain,
         orderId: order.id,
         orderTotal: formatMoney(totalAmount),
+        // The first-order signal is not available on this target
+        // (docs.md §6): firstOrderOnly/returningOnly targeting rules are
+        // ignored and only the order-total bounds apply.
+        isFirstOrder: null,
         settings,
         storage: shopify.storage,
       }}

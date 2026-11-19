@@ -2,6 +2,7 @@ import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { fromJson, toJsonInput } from "../lib/prismaJson";
 import { badRequest, noContent, preflight, readJson, tooManyRequests } from "../lib/publicApi";
 import { limitByIp } from "../lib/rateLimit";
+import { verifySurveyToken } from "../lib/surveyToken";
 import type { QuizDefinition, SurveyAnswerSubmission } from "../types/quiz";
 import {
   findOrCreateSurveySession,
@@ -26,21 +27,24 @@ import {
  * tied to the order (Zigpoll parity, docs.md §5.5). The order's buyer email
  * is matched later via the orders/create webhook for Klaviyo sync.
  *
- * TODO(docs.md §5.11): sign these submissions with a per-checkout token once
- * the extension's order token flow is specced; today they are rate-limited
- * per IP and validated against existing orders via read_orders.
+ * Submissions are signed (docs.md §5.11): the extension first obtains an
+ * order-bound HMAC token from POST /api/public/survey/token (which verifies
+ * the order exists via read_orders) and every answer must carry it.
  */
 export async function loader({ request }: LoaderFunctionArgs) {
   return preflight(request);
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const rl = limitByIp(request, "survey-answer", 30, 1);
+  const rl = await limitByIp(request, "survey-answer", 30, 1);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSec);
 
   const body = await readJson<SurveyAnswerSubmission>(request);
   if (!body?.quizSlug || !body.shop || !body.orderId || !body.questionId || !body.stepId) {
     return badRequest("quizSlug, shop, orderId, questionId and stepId are required");
+  }
+  if (!body.token || !verifySurveyToken(body.shop, body.quizSlug, body.orderId, body.token)) {
+    return badRequest("Invalid or missing submit token");
   }
 
   const found = await getLiveQuiz(body.quizSlug);
@@ -97,7 +101,7 @@ export async function action({ request }: ActionFunctionArgs) {
       }));
       void updateProfileProperties(
         email,
-        answerProperties(found.quiz.name, answerRecords),
+        answerProperties(found.quiz.name, answerRecords, def.settings?.propertyNames),
       ).catch(() => {});
       void trackEvent({
         name: klaviyoEventNames.surveyComplete,

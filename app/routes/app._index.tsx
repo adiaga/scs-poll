@@ -7,8 +7,7 @@ import { Form, redirect, useFetcher, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
-import { klaviyoEventNames, sessionRef, trackEvent } from "../lib/klaviyo";
-import { decryptPII } from "../lib/pii";
+import { sweepAbandonedQuiz } from "../lib/abandoned";
 
 /**
  * /app — quiz/survey list (docs.md §5.1) with 7-day starts/completions,
@@ -85,42 +84,9 @@ export const action = async ({ request }: ActionFunctionArgs) => {
   }
 
   if (intent === "sweep_abandoned") {
-    // Fire Abandoned SCS Quiz for sessions idle > 30 min with a known email,
-    // not completed and not already swept (docs.md §5.6).
-    const idleBefore = new Date(Date.now() - 30 * 60_000);
-    const candidates = await db.quizSession.findMany({
-      where: {
-        completedAt: null,
-        abandonedFiredAt: null,
-        emailEnc: { not: null },
-        startedAt: { lte: idleBefore },
-      },
-      include: { answers: true },
-      take: 100,
-    });
-    let fired = 0;
-    for (const s of candidates) {
-      const email = decryptPII(s.emailEnc);
-      if (!email || !process.env.KLAVIYO_PRIVATE_API_KEY) continue;
-      const quiz = await db.quiz.findUnique({ where: { id: s.quizId } });
-      void trackEvent({
-        name: klaviyoEventNames.quizAbandoned,
-        email,
-        properties: {
-          quiz: quiz?.slug,
-          session_ref: sessionRef(s.id),
-          last_question: s.lastStepId,
-          answer_count: s.answers.length,
-          resume_url: s.lastStepId ? `/app` : null, // results/resume URL filled by the flow when APP_PUBLIC_BASE_URL is set
-        },
-      }).catch(() => {});
-      await db.quizSession.update({
-        where: { id: s.id },
-        data: { abandonedFiredAt: new Date() },
-      });
-      fired++;
-    }
-    return { swept: fired };
+    // Shared with the cron route /api/cron/abandoned (docs.md §5.6).
+    const swept = await sweepAbandonedQuiz();
+    return { swept };
   }
 
   return { error: "Unknown action" };

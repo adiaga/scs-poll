@@ -5,18 +5,26 @@
  * Data flow (docs/contracts.md, "Survey responses from the checkout
  * extension"):
  *
- *   1. Fetch the live survey definition:
- *        GET <appUrl>/api/public/surveys/<slug>?shop=<myshopifyDomain>
- *   2. Render one question at a time ("Question 1 of 2" progress).
- *   3. Submit each answer immediately as it is given (partial capture):
+ *   1. In parallel, once the order id is known:
+ *        GET  <appUrl>/api/public/surveys/<slug>?shop=<myshopifyDomain>
+ *        POST <appUrl>/api/public/survey/token
+ *             { shop, quizSlug, orderId } → { token }   (docs.md §5.11)
+ *      The signed token is fetched once per render and reused for every
+ *      answer; a token failure hides the survey like a definition failure.
+ *   2. Evaluate SurveyDefinition.targeting (docs.md §6) against the
+ *      resolved runtime signals (isFirstOrder, order total); not matched →
+ *      render nothing, signals still resolving → keep waiting.
+ *   3. Render one question at a time ("Question 1 of 2" progress).
+ *   4. Submit each answer immediately as it is given (partial capture):
  *        POST <appUrl>/api/public/survey/answers
  *      with the SurveyAnswerSubmission payload (shop, quizSlug, orderId,
- *      questionId, stepId, answer, orderTotal).
- *   4. After the last answer, show definition.thankYouText.
+ *      token, questionId, stepId, answer, orderTotal).
+ *   5. After the last answer, show definition.thankYouText.
  *
  * The component renders NOTHING while loading and on any failure (backend
- * unreachable, survey not live, missing configuration) — the survey must
- * never block or break the page it is embedded in.
+ * unreachable, survey not live, token rejected, targeting not matched,
+ * missing configuration) — the survey must never block or break the page
+ * it is embedded in.
  *
  * Beyond the answer submissions the extension fires no events; the backend
  * owns session creation and all Klaviyo side effects.
@@ -26,7 +34,8 @@ import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import type { VNode } from "preact";
 import type { SettingsRecord, SurveyContext } from "./api";
 import { getChoices, hashString, OTHER_ID } from "./choices";
-import { fetchSurveyDefinition, submitSurveyAnswer } from "./surveyClient";
+import { fetchSurveyDefinition, fetchSurveyToken, submitSurveyAnswer } from "./surveyClient";
+import { evaluateTargeting, parseOrderTotal, type TargetingResult } from "./targeting";
 import type { AnswerValue, SurveyAnswerSubmission, SurveyDefinition, SurveyQuestion } from "./types";
 
 /** The s-choice-list element exposes a `values` array (Polaris docs). */
@@ -116,16 +125,20 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
 
   const [phase, setPhase] = useState<Phase>("waiting");
   const [survey, setSurvey] = useState<SurveyDefinition | null>(null);
+  /** Signed submit token (docs.md §5.11); reused for every answer of this order. */
+  const [token, setToken] = useState<string | null>(null);
   const [index, setIndex] = useState(0);
   const [draft, setDraft] = useState<QuestionDraft>(emptyDraft);
 
   const { orderId, shopDomain, storage } = context;
 
   /**
-   * Definition fetch + one-per-order dedupe check. Stays in "waiting"
-   * (renders nothing) unless a live definition is fetched and this order has
-   * not already completed the survey. Deps are stable primitives plus the
-   * runtime-owned storage object, so the effect never loops on re-renders.
+   * Definition + signed-token fetch (in parallel, once the order id is
+   * known) + one-per-order dedupe check. Stays in "waiting" (renders
+   * nothing) unless BOTH requests succeed and this order has not already
+   * completed the survey — a token failure hides the survey exactly like a
+   * definition failure. Deps are stable primitives plus the runtime-owned
+   * storage object, so the effect never loops on re-renders.
    */
   useEffect(() => {
     if (!appUrl || !orderId) return;
@@ -137,12 +150,17 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
       if (cancelled || alreadyDone === true) return;
 
       try {
-        const definition = await fetchSurveyDefinition(appUrl, slug, shopDomain);
+        const [definition, submitToken] = await Promise.all([
+          fetchSurveyDefinition(appUrl, slug, shopDomain),
+          fetchSurveyToken(appUrl, shopDomain, slug, orderId),
+        ]);
         if (cancelled) return;
         setSurvey(definition);
+        setToken(submitToken);
         setPhase("active");
       } catch {
-        // Unreachable backend, non-live survey or invalid payload: hide.
+        // Unreachable backend, non-live survey, rejected/invalid token or
+        // invalid payload: hide.
       }
     };
 
@@ -160,11 +178,12 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
   /** Partial capture: fire-and-forget, never blocks the buyer's progress. */
   const recordAnswer = useCallback(
     (question: SurveyQuestion, answer: AnswerValue) => {
-      if (!appUrl || !context.orderId) return;
+      if (!appUrl || !context.orderId || !token) return;
       const submission: SurveyAnswerSubmission = {
         shop: context.shopDomain,
         quizSlug: slug,
         orderId: context.orderId,
+        token,
         questionId: question.questionId,
         stepId: question.id,
         answer,
@@ -174,7 +193,7 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
         // Intentionally silent: no payload or personal data in logs.
       });
     },
-    [appUrl, slug, context.orderId, context.orderTotal, context.shopDomain],
+    [appUrl, slug, token, context.orderId, context.orderTotal, context.shopDomain],
   );
 
   const finish = useCallback(() => {
@@ -207,6 +226,24 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
     [question, context.orderId],
   );
 
+  /**
+   * Targeting gate (docs.md §6), evaluated on every render against the
+   * RESOLVED signals — never on the undefined-on-first-render values — so
+   * the survey never flashes before targeting is known. The parent targets
+   * re-render SurveyForm as `orderConfirmation`/`cost.totalAmount` signals
+   * land, which re-runs this evaluation.
+   */
+  const targetingResult: TargetingResult = useMemo(
+    () =>
+      survey
+        ? evaluateTargeting(survey, {
+            isFirstOrder: context.isFirstOrder,
+            orderTotal: parseOrderTotal(context.orderTotal),
+          })
+        : "waiting",
+    [survey, context.isFirstOrder, context.orderTotal],
+  );
+
   if (phase === "done") {
     return (
       <s-box border="base" padding="base" borderRadius="base">
@@ -219,6 +256,13 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
 
   if (phase !== "active" || !survey || !question) {
     // Loading, misconfigured, survey not live, or fetch failed: render null.
+    return null;
+  }
+
+  if (targetingResult !== "match") {
+    // Order out of the survey's scope (hidden), or a rule still waits on an
+    // unresolved signal (waiting): render nothing either way — the waiting
+    // case re-evaluates when the signal lands.
     return null;
   }
 

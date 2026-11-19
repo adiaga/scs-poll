@@ -25,6 +25,25 @@ import type {
  */
 export const DEFAULT_APP_URL = "";
 
+/* ------------------------------------------------------------------ */
+/* Preview mode (docs.md §5.1: preview never writes production data)  */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Set when the runtime mounts with data-preview="true" (the admin's live
+ * preview page). All writes — session create, answers, events, lead,
+ * Klaviyo subscribe — are suppressed; reads (definition, fitment) stay live.
+ */
+let previewMode = false;
+
+export function setPreviewMode(value: boolean): void {
+  previewMode = value;
+}
+
+export function isPreviewMode(): boolean {
+  return previewMode;
+}
+
 /** App URL precedence: data-app-url attribute → window override → default. */
 export function resolveAppUrl(candidate: string | null | undefined): string {
   const fromWindow =
@@ -54,6 +73,7 @@ async function getJSON<T>(u: string): Promise<T | null> {
 }
 
 async function postJSON(u: string, body: unknown): Promise<boolean> {
+  if (previewMode) return true; // preview never writes
   try {
     const res = await fetch(u, {
       method: "POST",
@@ -68,6 +88,7 @@ async function postJSON(u: string, body: unknown): Promise<boolean> {
 }
 
 async function postJSONRes<T>(u: string, body: unknown): Promise<T | null> {
+  if (previewMode) return null; // preview never writes; callers fall back
   try {
     const res = await fetch(u, {
       method: "POST",
@@ -168,6 +189,7 @@ export interface KlaviyoSubscribeArgs {
  * Best-effort by design: failures are swallowed so capture never blocks.
  */
 export async function klaviyoSubscribe(args: KlaviyoSubscribeArgs): Promise<void> {
+  if (previewMode) return; // preview never subscribes anyone
   const endpoint = `https://a.klaviyo.com/client/subscriptions/?company_id=${encodeURIComponent(
     args.publicKey
   )}`;

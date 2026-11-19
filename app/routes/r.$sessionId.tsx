@@ -13,8 +13,10 @@ import {
 /**
  * GET /r/:sessionId — shareable/recoverable results page (docs.md §4.5).
  *
- * Used by the abandoned-quiz and results emails. Server-rendered from the
- * session's recorded answers — no storefront runtime needed.
+ * Completed sessions: server-rendered results (used by results emails).
+ * Abandoned sessions: a resume page (docs.md §4.7 — email link resumes
+ * across devices) that mounts the storefront runtime with
+ * data-resume-session, which replays the recorded answers server-side.
  */
 export async function loader({ params }: LoaderFunctionArgs) {
   const session = await db.quizSession.findUnique({
@@ -22,6 +24,21 @@ export async function loader({ params }: LoaderFunctionArgs) {
     include: { answers: true },
   });
   if (!session) throw new Response("Not found", { status: 404 });
+
+  const quiz = await db.quiz.findUnique({ where: { id: session.quizId } });
+  if (!quiz) throw new Response("Not found", { status: 404 });
+
+  // Uncompleted quiz sessions → resume where they left off.
+  const isSurvey = quiz.type === "survey";
+  if (!session.completedAt && !isSurvey) {
+    return {
+      mode: "resume" as const,
+      quizName: quiz.name,
+      slug: quiz.slug,
+      shop: session.shop,
+      sessionId: session.id,
+    };
+  }
 
   const version = await db.quizVersion.findUnique({
     where: { id: session.quizVersionId ?? "" },
@@ -52,7 +69,8 @@ export async function loader({ params }: LoaderFunctionArgs) {
   const endScreen = resolveEndScreen(def, null);
 
   return {
-    quizName: (await db.quiz.findUnique({ where: { id: session.quizId } }))?.name ?? "",
+    mode: "results" as const,
+    quizName: quiz.name,
     title: endScreen?.title ?? "Your results",
     subtitle: endScreen && "subtitle" in endScreen ? endScreen.subtitle ?? "" : "",
     products,
@@ -64,6 +82,27 @@ export async function loader({ params }: LoaderFunctionArgs) {
 
 export default function ResultsPage() {
   const data = useLoaderData<typeof loader>();
+
+  if (data.mode === "resume") {
+    // Email resume link (docs.md §4.7): mount the runtime from the app's
+    // public/ copy with data-resume-session; the engine replays answers and
+    // continues where the shopper left off. History entries are per-step.
+    return (
+      <div style={{ maxWidth: 720, margin: "0 auto", padding: "24px 16px" }}>
+        <h1 style={{ fontFamily: "Oswald, Roboto, sans-serif", textTransform: "uppercase" }}>
+          {data.quizName}
+        </h1>
+        <p>Pick up where you left off — your answers are saved.</p>
+        <div
+          data-scs-quiz
+          data-slug={data.slug}
+          data-shop={data.shop}
+          data-resume-session={data.sessionId}
+        ></div>
+        <script src="/quiz-runtime.js" defer></script>
+      </div>
+    );
+  }
 
   return (
     <div className="scs-results" data-results-url={data.resultsUrl ?? undefined}>

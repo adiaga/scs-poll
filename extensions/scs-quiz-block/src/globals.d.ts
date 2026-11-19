@@ -19,4 +19,13 @@ interface Window {
   __SCS_QUIZ_DEBUG__?: boolean;
   /** GA4 / GTM data layer. */
   dataLayer?: Array<Record<string, unknown>>;
+  /**
+   * Preview definition, injected by the admin preview page
+   * (docs.md §5.1). Present only in preview mode.
+   */
+  __SCS_QUIZ_PREVIEW_DEFINITION__?: import("./types").QuizDefinition;
+  /** Forces preview mode without the data attribute. */
+  __SCS_QUIZ_PREVIEW__?: boolean;
+  /** Meta Pixel, when the shop has it installed (docs.md §5.8). */
+  fbq?: ((...args: unknown[]) => void) & { queue?: unknown[]; callMethod?: (...args: unknown[]) => void };
 }

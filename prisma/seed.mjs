@@ -139,6 +139,10 @@ const petSuiteDefinition = {
     progressStyle: "bar",
     allowBack: true,
     resumeDays: 7,
+    // Klaviyo property names for Viktor's segments; the Shopify customer
+    // tag below mirrors docs.md §5.7.
+    propertyNames: undefined,
+    customerTag: "quiz:pet-suite",
     capture: {
       mode: "gate_skip",
       emailRequired: true,
@@ -256,6 +260,16 @@ const hdyhauDefinition = {
     progressStyle: "text",
     allowBack: true,
     resumeDays: 0, // one-shot on the thank-you page
+    // Zigpoll parity (docs.md §5.6 + §1): Viktor's Klaviyo segments read
+    // ZigPoll_* profile properties. The channel question keeps its answer
+    // ids (tiktok, instagram, ...) as property VALUES; property NAMES stay
+    // Zigpoll-style. Confirm the exact legacy channel property name with
+    // Viktor before cutover — his pull used ZigPoll_Buy_Reason and
+    // ZigPoll_Memorable_Content.
+    propertyNames: {
+      channel: "ZigPoll_Channel",
+      buy_reason: "ZigPoll_Buy_Reason",
+    },
     capture: {
       mode: "off",
       emailRequired: false,

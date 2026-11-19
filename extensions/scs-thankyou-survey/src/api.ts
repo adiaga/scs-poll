@@ -99,6 +99,12 @@ export interface SurveyContext {
   readonly orderId: string | undefined;
   /** Order total as a plain decimal string, e.g. "129.00". */
   readonly orderTotal: string | undefined;
+  /**
+   * `shopify.orderConfirmation.isFirstOrder` on the Thank you target.
+   * `null` on the Order status target — the signal is not available there,
+   * so firstOrderOnly/returningOnly targeting rules are ignored (docs.md §6).
+   */
+  readonly isFirstOrder: boolean | null;
   readonly settings: SettingsRecord;
   readonly storage: StorageApi;
 }

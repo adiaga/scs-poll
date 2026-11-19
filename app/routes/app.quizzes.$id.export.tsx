@@ -2,6 +2,7 @@ import type { LoaderFunctionArgs } from "react-router";
 import { authenticate } from "../shopify.server";
 import db from "../db.server";
 import { decryptPII } from "../lib/pii";
+import { isAdmin } from "../lib/roles";
 import type { QuizDefinition } from "../types/quiz";
 
 /**
@@ -9,13 +10,17 @@ import type { QuizDefinition } from "../types/quiz";
  *
  * One row per session; one column per question + UTMs + completion + order
  * attribution. PII columns (email/phone) are only included with ?pii=1 and
- * are restricted to admin users (all app users are authenticated staff).
+ * only for Admin-role users (docs.md §5.11); everyone is authenticated
+ * staff, but PII stays Admin-only.
  */
 export const loader = async ({ params, request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
 
   const url = new URL(request.url);
   const includePii = url.searchParams.get("pii") === "1";
+  if (includePii && !(await isAdmin(request))) {
+    throw new Response("Admin role required for PII export", { status: 403 });
+  }
 
   const quiz = await db.quiz.findUnique({ where: { id: params.id } });
   if (!quiz) throw new Response("Quiz not found", { status: 404 });

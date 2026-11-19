@@ -45,6 +45,13 @@ export interface SurveyDefinition {
   questions: SurveyQuestion[];
   /** Shown after the last answer is submitted. */
   thankYouText?: string;
+  /** Optional render gate evaluated by the checkout extension (docs.md §6). */
+  targeting?: {
+    firstOrderOnly?: boolean;
+    returningOnly?: boolean;
+    minOrderTotal?: number;
+    maxOrderTotal?: number | null;
+  };
 }
 
 export interface SurveyQuestion {
@@ -66,6 +73,8 @@ export interface SurveyAnswerSubmission {
   shop: string;
   quizSlug: string;
   orderId: string;
+  /** HMAC from POST /api/public/survey/token (docs.md §5.11). */
+  token: string;
   questionId: string;
   stepId: string;
   answer: AnswerValue;

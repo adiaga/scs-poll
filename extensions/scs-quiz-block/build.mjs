@@ -16,13 +16,20 @@
  */
 
 import { build, context } from "esbuild";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 
 const extensionDir = fileURLToPath(new URL(".", import.meta.url));
 const outfile = path.join(extensionDir, "assets", "quiz-runtime.js");
+/**
+ * Second output: the same bundle copied to the web app's public/ so the
+ * admin preview page and the email resume page (/r/:sessionId) can load the
+ * runtime from the app domain (the theme extension asset only ships on the
+ * shop's storefront).
+ */
+const outfilePublic = path.join(extensionDir, "..", "..", "public", "quiz-runtime.js");
 const watch = process.argv.includes("--watch");
 const BUDGET_BYTES = 30 * 1024;
 
@@ -36,6 +43,12 @@ const reportSize = {
         raw = readFileSync(outfile);
       } catch {
         return; // file not written yet — nothing to report
+      }
+      // Mirror the bundle into public/ for the app-domain preview + resume pages.
+      try {
+        writeFileSync(outfilePublic, raw);
+      } catch {
+        /* non-fatal: public/ copy is only needed for admin preview/resume */
       }
       const gz = gzipSync(raw, { level: 9 }).length;
       const pct = ((gz / BUDGET_BYTES) * 100).toFixed(1);

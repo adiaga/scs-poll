@@ -159,10 +159,11 @@ export function renderLeadForm(opts: LeadFormOptions): HTMLElement {
       });
     }
 
-    // (3) Events + GA4.
+    // (3) Events + GA4 + Meta Pixel.
     opts.tracker.event("email_captured", step.id);
     if (smsOptIn && phone) opts.tracker.event("sms_captured", step.id);
     opts.tracker.ga4Event("quiz_email", step.id);
+    opts.tracker.pixelEvent("Lead");
 
     if (opts.inline) {
       form.replaceWith(

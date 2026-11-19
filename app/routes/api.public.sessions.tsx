@@ -15,7 +15,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ request }: ActionFunctionArgs) {
-  const rl = limitByIp(request, "session-create", 30, 1);
+  const rl = await limitByIp(request, "session-create", 30, 1);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSec);
 
   const body = await readJson<CreateSessionRequest>(request);

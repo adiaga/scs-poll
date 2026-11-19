@@ -138,6 +138,21 @@ export interface QuizSettings {
   allowBack: boolean;
   /** Resume window in days for localStorage sessions. */
   resumeDays: number;
+  /**
+   * Klaviyo profile property names per question. Maps questionId -> property
+   * (e.g. { buy_reason: "ZigPoll_Buy_Reason" }) so legacy Zigpoll segments
+   * keep working; unmapped questions use SCS_Quiz_<quiz>_<field>.
+   */
+  propertyNames?: Record<string, string>;
+  /** Who sees the survey (thank-you extension evaluates these). */
+  targeting?: {
+    firstOrderOnly?: boolean;
+    returningOnly?: boolean;
+    minOrderTotal?: number;
+    maxOrderTotal?: number | null;
+  };
+  /** Optional Shopify customer tag applied on attributed orders (e.g. quiz:pet-suite). */
+  customerTag?: string;
   capture: {
     /**
      * gate: lead step must be completed before end screen.
@@ -383,7 +398,16 @@ export interface SurveyDefinition {
   questions: SurveyQuestion[];
   /** Shown after the last answer is submitted. */
   thankYouText?: string;
+  /** Optional render gate evaluated by the checkout extension. */
+  targeting?: {
+    firstOrderOnly?: boolean;
+    returningOnly?: boolean;
+    minOrderTotal?: number;
+    maxOrderTotal?: number | null;
+  };
 }
+
+/** Ordered question list served to the checkout extension. */
 
 export interface SurveyQuestion {
   id: string;
@@ -404,6 +428,8 @@ export interface SurveyAnswerSubmission {
   shop: string;
   quizSlug: string;
   orderId: string;
+  /** HMAC from POST /api/public/survey/token (docs.md §5.11). */
+  token: string;
   questionId: string;
   stepId: string;
   answer: AnswerValue;

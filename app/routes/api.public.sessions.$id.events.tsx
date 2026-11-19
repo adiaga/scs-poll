@@ -12,7 +12,7 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ params, request }: ActionFunctionArgs) {
-  const rl = limitBySession(params.id!, "events", 240, 8);
+  const rl = await limitBySession(params.id!, "events", 240, 8);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSec);
 
   const body = await readJson<PublicEventRequest>(request);

@@ -78,15 +78,42 @@ Server: evaluates mapping (rules/scoring), fetches live product data via Admin A
 Backed by the SCS fitment feed (wiring the real feed is a separate task; a static seed file stands in during dev).
 
 ### Survey responses from the checkout extension
-`POST /api/public/survey/answers`
+
+**Submit tokens (docs.md §5.11 — signed request tokens):** the extension first
+exchanges the order for a short HMAC token; every answer submit must carry it.
+
+`POST /api/public/survey/token`
+```json
+{ "shop": "scs.myshopify.com", "quizSlug": "hdyhau", "orderId": "gid://shopify/Order/123" }
+// 200 { "token": "<hmac>" }   404 if the order does not exist in that shop
+```
+The server verifies the order via the Admin API and returns
+`HMAC_SHA256(SHOPIFY_API_SECRET, "<shop>|<quizSlug>|<orderId>")` (base64url).
+
+`POST /api/public/survey/answers` — one call per question (partial capture).
 ```json
 { "shop": "scs.myshopify.com", "quizSlug": "hdyhau", "orderId": "gid://shopify/Order/123",
+  "token": "<hmac from /survey/token>",
   "questionId": "channel", "stepId": "q1", "answer": { "value": ["tiktok"], "otherText": "..." },
   "orderTotal": "129.00" }
 ```
-→ `204`. Creates/finds the session for (quizSlug, orderId) and records the answer (partial capture, one call per question). Also fires Klaviyo "Completed SCS Survey" on the last required question.
+→ `204`. Creates/finds the session for (quizSlug, orderId) and records the
+answer. Also fires Klaviyo "Completed SCS Survey" on the last required
+question. `400` when the token is missing or invalid.
 
-`GET /api/public/surveys/:slug?shop=...` → `{ "survey": { ... SurveyDefinition } }` (live survey definition for the checkout extension; same caching as quizzes).
+**Survey targeting (docs.md §6):** `SurveyDefinition.targeting` optionally
+restricts when the survey renders on the thank-you page:
+```json
+{ "firstOrderOnly": false, "returningOnly": false,
+  "minOrderTotal": 0, "maxOrderTotal": null }
+```
+The extension evaluates it against `shopify.orderConfirmation.isFirstOrder`
+and `shopify.cost.totalAmount`, and stays hidden when not matched.
+(Product-level targeting is deferred until the line-items surface is
+verified in a live checkout.)
+
+`GET /api/public/surveys/:slug?shop=...` → `{ "survey": { ... SurveyDefinition } }`
+(live survey definition for the checkout extension; same caching as quizzes).
 
 ## Theme app extension (storefront runtime)
 

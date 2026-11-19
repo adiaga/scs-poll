@@ -14,10 +14,11 @@ deploy`). API version **2026-10**.
 | `shopify.extension.toml` | Manifest: both targets, settings, `network_access` capability |
 | `src/Checkout.tsx` | Entry for `purchase.thank-you.block.render` |
 | `src/OrderStatus.tsx` | Entry for `customer-account.order-status.block.render` |
-| `src/SurveyForm.tsx` | Shared survey UI + logic (one question at a time, partial capture) |
+| `src/SurveyForm.tsx` | Shared survey UI + logic (one question at a time, partial capture, targeting gate) |
 | `src/api.ts` | Narrow typed views of the `shopify` runtime global |
 | `src/useSignal.ts` | Re-render hook for runtime signals (`orderConfirmation`, `order`, settings) |
-| `src/surveyClient.ts` | Backend calls (`GET /api/public/surveys/:slug`, `POST /api/public/survey/answers`) |
+| `src/surveyClient.ts` | Backend calls (`POST /api/public/survey/token`, `GET /api/public/surveys/:slug`, `POST /api/public/survey/answers`) |
+| `src/targeting.ts` | Survey targeting evaluation (docs.md §6) |
 | `src/choices.ts` | Stable option shuffling + "Other" pinning |
 | `src/types.ts` | Survey types (copied from `app/types/quiz.ts` — keep in sync) |
 
@@ -72,17 +73,27 @@ shopify.orderConfirmation
   .order.id  (gid)
 shopify.shop.myshopifyDomain
         │
+        ├──▶ GET /api/public/surveys/<slug>?shop=<domain>
+        │     { survey: SurveyDefinition }   (live only; 404 when not live)
+        │
+        ├──▶ POST /api/public/survey/token          (in parallel, once
+        │     { shop, quizSlug, orderId }            orderId is known)
+        │     { token }  ← HMAC_SHA256(SHOPIFY_API_SECRET,
+        │                     "<shop>|<quizSlug>|<orderId>")  (docs.md §5.11)
+        │
         ▼
-GET /api/public/surveys/<slug>?shop=<domain>
-        │  { survey: SurveyDefinition }   (live only; 404 when not live)
+targeting check (docs.md §6) against isFirstOrder + order total
+  not matched → render nothing; signals pending → keep waiting
+        │
         ▼
 render one question at a time ("Question 1 of 2")
         │
         │  after EVERY answer (partial capture):
         ▼
 POST /api/public/survey/answers
-  { shop, quizSlug, orderId, questionId, stepId, answer, orderTotal }
+  { shop, quizSlug, orderId, token, questionId, stepId, answer, orderTotal }
         │
+        ├─ verifies the signed token (400 when missing/invalid)
         ├─ creates/finds the session for (quizSlug, orderId)
         ├─ records the answer (drop-off analytics)
         └─ last required question → fires "Completed SCS Survey" ──────▶ profile
@@ -91,6 +102,11 @@ POST /api/public/survey/answers
 after the last answer → thank-you state (definition.thankYouText)
 ```
 
+- The **token** is fetched once per render (in parallel with the definition
+  fetch, after `orderId` is known) and reused for every answer submission.
+  The endpoint is rate-limited and returns 404 when the order does not
+  exist in that shop; any token failure → the extension renders nothing,
+  exactly like a definition-fetch failure.
 - `orderId` is the order GID from the order API
   (`shopify.orderConfirmation.value.order.id` on the Thank you target,
   `shopify.order.value.id` on the Order status target).
@@ -102,10 +118,38 @@ after the last answer → thank-you state (definition.thankYouText)
   never randomized) with the free text in `answer.otherText`.
 - The extension fires **no** other events. The backend owns session
   creation, dedupe and all Klaviyo side effects (docs.md §5.6).
-- Every network failure, non-live survey, invalid payload or missing
-  configuration → the extension renders **nothing**. It never blocks or
-  breaks the page, and it logs no personal data (errors carry a status code
-  only).
+- Every network failure (including token fetch/verification), non-live
+  survey, targeting mismatch, invalid payload or missing configuration →
+  the extension renders **nothing**. It never blocks or breaks the page,
+  and it logs no personal data (errors carry a status code only).
+
+## Survey targeting (docs.md §6)
+
+`SurveyDefinition.targeting` optionally restricts who sees the survey. The
+extension evaluates it **after** the definition is fetched, against the
+resolved runtime signals — never against the undefined-on-first-render
+values — so the survey never flashes before targeting is known:
+
+| Rule | Signal | Semantics |
+| --- | --- | --- |
+| `firstOrderOnly` | `shopify.orderConfirmation.isFirstOrder` | Render only when `isFirstOrder === true`. |
+| `returningOnly` | `shopify.orderConfirmation.isFirstOrder` | Render only when `isFirstOrder === false`. |
+| `minOrderTotal` | `shopify.cost.totalAmount` (decimal number comparison) | Render only when the order total ≥ `minOrderTotal`. |
+| `maxOrderTotal` | `shopify.cost.totalAmount` (decimal number comparison) | Render only when the order total ≤ `maxOrderTotal`. |
+
+- **Not matched → render null**, same as survey-unavailable.
+- While a bound is set but the order total has not resolved yet, the survey
+  stays in the existing "waiting" phase (renders nothing) until the cost
+  signal lands.
+- **Order status caveat:** the first-order signal is only available on the
+  Thank you target (`shopify.orderConfirmation`). On the Order status
+  target (`shopify.order`) it does not exist, so `firstOrderOnly` /
+  `returningOnly` are **ignored** there and only the order-total bounds
+  apply. A first-order-only survey therefore never renders on the Order
+  status page.
+- **Product-level targeting is deferred** until the line-items surface is
+  verified in a live checkout; the current contract carries no
+  product/tag rules.
 
 ## One survey per order
 

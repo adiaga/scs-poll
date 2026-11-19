@@ -11,7 +11,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
   const pre = preflight(request);
   if (pre) return pre;
 
-  const rl = limitByIp(request, "survey-def", 60, 2);
+  const rl = await limitByIp(request, "survey-def", 60, 2);
   if (!rl.ok) return tooManyRequests(rl.retryAfterSec);
 
   const url = new URL(request.url);

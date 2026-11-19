@@ -3,12 +3,14 @@ import type {
   HeadersFunction,
   LoaderFunctionArgs,
 } from "react-router";
-import { redirect, useFetcher, useLoaderData, useRevalidator } from "react-router";
+import { useMemo, useState } from "react";
+import { redirect, useFetcher, useLoaderData } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import { validateDefinition } from "../lib/quizEngine";
 import { fromJson, toJsonInput } from "../lib/prismaJson";
+import { requireAdmin } from "../lib/roles";
 import type { QuizDefinition, ResultsMapping } from "../types/quiz";
 
 /**
@@ -93,6 +95,9 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
   }
 
   if (intent === "publish") {
+    // Roles (docs.md §5.11): publish is Admin-only.
+    await requireAdmin(request);
+
     const latest = quiz.versions[0]!;
 
     // QA checklist gate (docs.md §5.1): all four must be ticked.
@@ -159,6 +164,9 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
   }
 
   if (intent === "status") {
+    // Roles (docs.md §5.11): status changes are Admin-only.
+    await requireAdmin(request);
+
     const status = String(form.get("status") ?? "");
     if (!["draft", "live", "paused", "archived"].includes(status)) {
       return { error: "Invalid status" };
@@ -173,12 +181,71 @@ export const action = async ({ params, request }: ActionFunctionArgs) => {
 export default function QuizEditor() {
   const data = useLoaderData<typeof loader>();
   const fetcher = useFetcher<typeof action>();
-  const revalidator = useRevalidator();
+
+  // The definition is edited both via the JSON textarea and via the step
+  // list controls (reorder/duplicate/delete) — one source of truth in state.
+  const [definitionText, setDefinitionText] = useState(data.definition);
+
+  const parsed = useMemo(() => {
+    try {
+      return { def: JSON.parse(definitionText) as QuizDefinition, error: null as string | null };
+    } catch (e) {
+      return { def: null, error: e instanceof Error ? e.message : "Invalid JSON" };
+    }
+  }, [definitionText]);
+
+  const applyStepOps = (
+    mutate: (steps: QuizDefinition["steps"], def: QuizDefinition) => void,
+  ): void => {
+    if (!parsed.def) return;
+    try {
+      mutate(parsed.def.steps, parsed.def);
+      setDefinitionText(JSON.stringify(parsed.def, null, 2));
+    } catch {
+      /* bad JSON in textarea — the banner already shows the error */
+    }
+  };
+
+  const moveStep = (index: number, delta: number): void => {
+    applyStepOps((steps) => {
+      const target = index + delta;
+      if (target < 0 || target >= steps.length) return;
+      const [step] = steps.splice(index, 1);
+      steps.splice(target, 0, step!);
+    });
+  };
+
+  const duplicateStep = (index: number): void => {
+    applyStepOps((steps, def) => {
+      const source = steps[index];
+      if (!source) return;
+      // Fresh ids so validation (unique step id / questionId) stays green.
+      const suffix = `_copy${Date.now().toString(36).slice(-4)}`;
+      const copy = JSON.parse(JSON.stringify(source)) as QuizDefinition["steps"][number];
+      copy.id = `${copy.id}${suffix}`;
+      if (copy.type === "question") copy.questionId = `${copy.questionId}${suffix}`;
+      steps.splice(index + 1, 0, copy);
+      void def;
+    });
+  };
+
+  const deleteStep = (index: number): void => {
+    applyStepOps((steps, def) => {
+      const step = steps[index];
+      if (!step || step.type === "lead") return; // keep the capture step deletable only via JSON
+      steps.splice(index, 1);
+      // Drop logic rules that referenced the removed step.
+      def.logic = def.logic.filter(
+        (r) => r.stepId !== step.id && !(r.action.type === "goto" && r.action.stepId === step.id),
+      );
+    });
+  };
 
   return (
     <s-page heading={data.quiz.name}>
       <s-stack slot="aside" direction="block" gap="base">
         <s-link href="/app">← All quizzes</s-link>
+        <s-link href={`/app/quizzes/${data.quiz.id}/preview`}>Live preview</s-link>
         <s-link href={`/app/quizzes/${data.quiz.id}/analytics`}>Analytics</s-link>
         <s-link href={`/app/quizzes/${data.quiz.id}/export`}>
           CSV export (no PII)
@@ -212,13 +279,96 @@ export default function QuizEditor() {
           </s-link>{" "}
           for the schema. Every publish creates an immutable version.
         </s-paragraph>
+
+        {parsed.error ? (
+          <s-banner tone="critical">Definition JSON error: {parsed.error}</s-banner>
+        ) : (
+          <s-section heading="Steps">
+            <s-box
+              padding="base"
+              borderWidth="base"
+              borderRadius="base"
+              background="subdued"
+            >
+              <table style={{ width: "100%", borderCollapse: "collapse" }}>
+                <thead>
+                  <tr style={{ textAlign: "left" }}>
+                    <th>#</th>
+                    <th>Type</th>
+                    <th>Title / question</th>
+                    <th>Required</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {parsed.def?.steps.map((step, index) => (
+                    <tr key={step.id}>
+                      <td>{index + 1}</td>
+                      <td>
+                        <s-badge>{step.type}</s-badge>
+                      </td>
+                      <td>
+                        <s-text>{step.title}</s-text>
+                      </td>
+                      <td>
+                        {step.type === "question" ? (
+                          <s-text>{step.required ? "yes" : "no"}</s-text>
+                        ) : (
+                          <s-text>—</s-text>
+                        )}
+                      </td>
+                      <td>
+                        <s-stack direction="inline" gap="base">
+                          <s-button
+                            variant="tertiary"
+                            onClick={() => moveStep(index, -1)}
+                            disabled={index === 0}
+                          >
+                            ↑
+                          </s-button>
+                          <s-button
+                            variant="tertiary"
+                            onClick={() => moveStep(index, 1)}
+                            disabled={index === (parsed.def?.steps.length ?? 0) - 1}
+                          >
+                            ↓
+                          </s-button>
+                          <s-button
+                            variant="tertiary"
+                            onClick={() => duplicateStep(index)}
+                          >
+                            Duplicate
+                          </s-button>
+                          <s-button
+                            variant="tertiary"
+                            tone="critical"
+                            onClick={() => deleteStep(index)}
+                            disabled={step.type === "lead"}
+                          >
+                            Delete
+                          </s-button>
+                        </s-stack>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </s-box>
+            <s-paragraph>
+              Reorder/duplicate/delete update the JSON below (save draft to
+              persist). The lead step is managed in the JSON only.
+            </s-paragraph>
+          </s-section>
+        )}
+
         <fetcher.Form method="post">
           <input type="hidden" name="intent" value="save_draft" />
           <textarea
             name="definition"
             rows={24}
             style={{ width: "100%", fontFamily: "monospace", fontSize: 12 }}
-            defaultValue={data.definition}
+            value={definitionText}
+            onChange={(e) => setDefinitionText(e.currentTarget.value)}
           />
           <s-heading>Results mapping (quiz only)</s-heading>
           <textarea

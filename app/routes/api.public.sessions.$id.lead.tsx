@@ -1,7 +1,8 @@
 import type { ActionFunctionArgs, LoaderFunctionArgs } from "react-router";
 import { badRequest, noContent, preflight, readJson, tooManyRequests } from "../lib/publicApi";
 import { limitByIp, limitBySession } from "../lib/rateLimit";
-import type { LeadSubmissionRequest } from "../types/quiz";
+import type { LeadSubmissionRequest, QuizDefinition } from "../types/quiz";
+import { fromJson } from "../lib/prismaJson";
 import { encryptPII, hashIp, hashPII } from "../lib/pii";
 import db from "../db.server";
 import {
@@ -30,9 +31,9 @@ export async function loader({ request }: LoaderFunctionArgs) {
 }
 
 export async function action({ params, request }: ActionFunctionArgs) {
-  const rlIp = limitByIp(request, "lead", 10, 0.5);
+  const rlIp = await limitByIp(request, "lead", 10, 0.5);
   if (!rlIp.ok) return tooManyRequests(rlIp.retryAfterSec);
-  const rlS = limitBySession(params.id!, "lead", 10, 0.5);
+  const rlS = await limitBySession(params.id!, "lead", 10, 0.5);
   if (!rlS.ok) return tooManyRequests(rlS.retryAfterSec);
 
   const body = await readJson<LeadSubmissionRequest>(request);
@@ -93,16 +94,22 @@ export async function action({ params, request }: ActionFunctionArgs) {
     });
   }
 
-  // Server-side Klaviyo: properties + Started event.
+  // Server-side Klaviyo: properties + Started event. Legacy property names
+  // (e.g. ZigPoll_*) are honored via definition settings.propertyNames.
   if (email && process.env.KLAVIYO_PRIVATE_API_KEY) {
     const quiz = await db.quiz.findUnique({ where: { id: session.quizId } });
+    const version = await db.quizVersion.findUnique({
+      where: { id: session.quizVersionId ?? "" },
+    });
+    const propertyNames =
+      (version && fromJson<QuizDefinition>(version.definition).settings?.propertyNames) || undefined;
     const answers = session.answers.map((a) => ({
       questionId: a.questionId,
       answer: { value: a.value as never },
     }));
     void updateProfileProperties(
       email,
-      answerProperties(quiz?.name ?? "quiz", answers),
+      answerProperties(quiz?.name ?? "quiz", answers, propertyNames),
     ).catch(() => {});
     void trackEvent({
       name: klaviyoEventNames.quizStart,

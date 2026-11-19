@@ -10,7 +10,7 @@
  * must never break the page it is embedded in.
  */
 
-import { completeSession, createSession, fetchQuiz, postAnswer, resolveAppUrl, sessionEndpoint } from "./api";
+import { completeSession, createSession, fetchQuiz, postAnswer, resolveAppUrl, sessionEndpoint, setPreviewMode } from "./api";
 import { Tracker } from "./analytics";
 import { renderLeadForm } from "./lead";
 import { AUTO_ADVANCE_TYPES, displayAnswer, renderQuestion } from "./questions";
@@ -161,6 +161,10 @@ export class QuizEngine {
   private shop = "";
   private appUrl = "";
   private themeMode: "light" | "dark" = "light";
+  /** Preview mode (docs.md §5.1): no writes, no analytics, no PII. */
+  private preview = false;
+  /** Session id from an email resume link (data-resume-session). */
+  private resumeSessionId = "";
   private quizId = "";
   private variantId: string | null = null;
   private sessionId = "";
@@ -192,8 +196,28 @@ export class QuizEngine {
     this.appUrl = resolveAppUrl(this.root.dataset.appUrl);
     this.shop = (this.root.dataset.shop ?? "").trim();
     this.themeMode = this.root.dataset.theme === "dark" ? "dark" : "light";
+    this.preview =
+      this.root.dataset.preview === "true" || window.__SCS_QUIZ_PREVIEW__ === true;
+    this.resumeSessionId = (this.root.dataset.resumeSession ?? "").trim();
+    setPreviewMode(this.preview);
 
-    const payload: PublicQuizResponse | null = await fetchQuiz(this.appUrl, this.slug, this.shop);
+    let payload: PublicQuizResponse | null;
+    if (this.preview) {
+      // Admin live preview: the definition is inlined by the preview page,
+      // so drafts render without being published (docs.md §5.1).
+      const draft = window.__SCS_QUIZ_PREVIEW_DEFINITION__;
+      if (!draft || draft.steps.length === 0) {
+        debugLog("preview: no draft definition injected — nothing rendered");
+        return;
+      }
+      payload = {
+        quiz: { id: "preview", slug: this.slug, type: "quiz", placement: "page" },
+        definition: draft,
+        variantId: null,
+      };
+    } else {
+      payload = await fetchQuiz(this.appUrl, this.slug, this.shop);
+    }
     if (!payload || !payload.definition) {
       // Not live / unreachable → leave the container empty, page stays intact.
       debugLog(`quiz "${this.slug}" unavailable — container left empty`);
@@ -271,6 +295,16 @@ export class QuizEngine {
 
   private async bootstrapSession(payload: PublicQuizResponse): Promise<void> {
     const definition = this.definition as QuizDefinition;
+
+    if (this.preview) {
+      // Preview mode: no session, no writes, no storage (docs.md §5.1).
+      this.sessionId = "preview";
+      this.variantId = payload.variantId ?? null;
+      this.tracker = new Tracker(this.appUrl, this.sessionId, this.slug, definition.settings);
+      this.startFresh(this.firstStep());
+      return;
+    }
+
     const anonId = getAnonId();
     const stored = getStoredSession(this.slug);
     const resumeWindowMs = (definition.settings.resumeDays || 0) * 86400000;
@@ -285,7 +319,9 @@ export class QuizEngine {
       shop: this.shop,
       anonId,
       context: buildContext(),
-      resumeSessionId: canResume ? stored?.sessionId : undefined,
+      // An email resume link (data-resume-session) wins over localStorage.
+      resumeSessionId:
+        this.resumeSessionId || (canResume ? stored?.sessionId : undefined),
       variantId: sticky ?? payload.variantId ?? undefined,
     };
     const res: SessionResponse | null = await createSession(this.appUrl, request);
@@ -400,6 +436,7 @@ export class QuizEngine {
       if (!this.started) {
         this.started = true;
         this.tracker?.ga4Event("quiz_start", target.id);
+        this.tracker?.pixelEvent("QuizStart");
       }
       this.replaceHistoryDepth();
       this.renderCurrent(1, false);
@@ -734,6 +771,7 @@ export class QuizEngine {
       if (!this.started) {
         this.started = true;
         this.tracker?.ga4Event("quiz_start", step.id);
+        this.tracker?.pixelEvent("QuizStart");
       }
       this.proceedFrom(step);
     });
@@ -912,6 +950,7 @@ export class QuizEngine {
     this.tracker?.event("results_viewed");
     this.tracker?.event("completed");
     this.tracker?.ga4Event("quiz_complete");
+    this.tracker?.pixelEvent("QuizComplete");
   }
 
   private renderEnd(endScreen: EndScreen, res: QuizResultsResponse | null): void {

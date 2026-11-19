@@ -39,6 +39,9 @@ function ThankYouSurvey() {
         shopDomain: shopify.shop.myshopifyDomain,
         orderId: confirmation.order.id,
         orderTotal: formatMoney(totalAmount),
+        // First-order signal for targeting (docs.md §6); the order-status
+        // target passes null instead (signal not available there).
+        isFirstOrder: confirmation.isFirstOrder,
         settings,
         storage: shopify.storage,
       }}
