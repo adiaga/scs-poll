@@ -847,67 +847,19 @@ Cost: Zigpoll subscription ($198/mo per the Nov 17 billing screenshot) cancelled
 No targets are stated as numbers here on purpose; we set them from SCS's own baseline.
 
 
-9. Effort estimate (AI-assisted build with Claude Code, plus Gaurang/Adi QA, all through Arny)
+9. Effort estimate (revised Nov 19: 100% AI build)
 
+Replaces the v0.1 estimate. Assumes the build is 100% AI (Claude Code or similar) from a locked spec with a written definition of done, and that humans only do QA and approval.
 
-Block
+Status Nov 19: the full MVP described below is already built and committed (scaffold, storefront runtime, thank-you/order-status survey extension, builder admin with versioning, revenue attribution, CSV export). What remains is the content lock, the external wiring (Klaviyo lists, fitment feed, deployment) and the QA pass.
 
-Hours
+Pet Suite quiz live (theme app extension, questions with branching, email gate into Klaviyo with Started, Completed and Abandoned events, results page with products, partial capture, drop-off by question): about 3 to 4 hours of build plus 1 to 2 hours of QA.
 
-App scaffold (custom app, Vercel, Postgres, auth, CI)
+Full MVP that replaces Zigpoll (adds the Thank you page survey, A/B testing, the builder admin with versioning, revenue attribution and CSV export): about one working day of build plus a QA pass.
 
-3-4
+Phase 2 items: about 1 to 2 hours each.
 
-Storefront runtime (steps, question types, logic, progress, back, resume, partial capture, a11y, perf budget)
-
-8-10
-
-YMM picker wired to SCS fitment source
-
-3-4
-
-Results page (mapping engine, product cards, add to cart, discount)
-
-4-6
-
-Email/SMS gate + Klaviyo subscribe, properties, events, abandoned trigger
-
-3-4
-
-Thank-you / order status survey extension + order tie-in
-
-4-6
-
-Builder admin (list, editor, reorder, rule logic, mapping, preview, versioning, publish gate)
-
-8-12
-
-Analytics dashboard (funnel by question, KPIs, attribution webhook, CSV)
-
-6-8
-
-Privacy webhooks, consent log, rate limits, monitoring
-
-2-3
-
-Pet Suite content load (questions, mapping, copy, images/video)
-
-2-3 (needs Arny's inputs)
-
-QA pass (Gaurang/Adi: devices, a11y, Klaviyo, attribution, brand copy)
-
-4-6
-
-MVP total
-
-about 47-66 hours, roughly 6 to 8 working days
-
-
-
-Fastest path to Pet Suite live: scaffold + runtime + results + Klaviyo + Pet Suite content + QA, about 27-37 hours (3 to 5 working days), with the builder and survey extension following.
-Option B stopgap (theme section only for Pet Suite): about 1 to 2 days.
-Phase 2: each item is roughly 2 to 8 hours; map view and AI generation are the largest (about 8 to 12 hours each).
-Parallel run with Zigpoll: 2 weeks of calendar time (not build time) before cancelling.
+What actually sets the timeline: locking the spec and the definition of done first (the questions, products and offer, which Klaviyo list, and which Zigpoll questions to keep). Keep Zigpoll running alongside the new survey for 2 weeks, and cancel Zigpoll only after the data matches.
 
 
 10. Open questions for Arny
