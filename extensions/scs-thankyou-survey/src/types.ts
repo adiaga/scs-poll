@@ -45,6 +45,8 @@ export interface SurveyDefinition {
   questions: SurveyQuestion[];
   /** Shown after the last answer is submitted. */
   thankYouText?: string;
+  /** Branching rules; first match after a question is answered wins. */
+  logic?: SurveyLogicRule[];
   /** Optional render gate evaluated by the checkout extension (docs.md §6). */
   targeting?: {
     firstOrderOnly?: boolean;
@@ -79,4 +81,28 @@ export interface SurveyAnswerSubmission {
   stepId: string;
   answer: AnswerValue;
   orderTotal?: string;
+}
+
+export type LogicOperator =
+  | "eq"
+  | "neq"
+  | "in"
+  | "nin"
+  | "contains"
+  | "answered"
+  | "unanswered"
+  | "gt"
+  | "lt";
+
+export interface Condition {
+  questionId: string;
+  op: LogicOperator;
+  value?: string | number | string[];
+}
+
+export interface SurveyLogicRule {
+  /** Question `id` (step id) after which the rule is evaluated. */
+  stepId: string;
+  when: Condition[];
+  action: { type: "goto"; stepId: string } | { type: "end"; endScreenId: string };
 }

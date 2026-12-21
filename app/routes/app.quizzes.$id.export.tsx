@@ -55,7 +55,7 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
     "variant",
     "order_id",
     "order_total",
-    ...(includePii ? ["email", "phone"] : []),
+    ...(includePii ? ["customer_id", "email", "phone"] : []),
   ];
 
   const rows = sessions.map((s) => {
@@ -84,7 +84,7 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
       attribution?.orderId ?? "",
       attribution?.orderTotal ?? "",
       ...(includePii
-        ? [decryptPII(s.emailEnc) ?? "", decryptPII(s.phoneEnc) ?? ""]
+        ? [s.shopifyCustomerId ?? "", decryptPII(s.emailEnc) ?? "", decryptPII(s.phoneEnc) ?? ""]
         : []),
     ];
   });

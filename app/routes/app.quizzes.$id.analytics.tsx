@@ -1,10 +1,11 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { useLoaderData, useSearchParams } from "react-router";
+import { useLoaderData, useNavigate, useSearchParams } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
 import type { QuizDefinition } from "../types/quiz";
 import type { Prisma } from "@prisma/client";
+import { useCsvDownload } from "../lib/downloadCsv";
 
 /**
  * /app/quizzes/:id/analytics — funnel per question + KPIs (docs.md §5.4).
@@ -13,6 +14,21 @@ import type { Prisma } from "@prisma/client";
  * Survey views: HDYHAU revenue/AOV by channel (from attributed orders).
  * A/B: comparison table per variant.
  */
+/**
+ * Orders/revenue for a session: webhook attributions (quiz flow) or, for
+ * post-purchase surveys, the order saved on the session itself.
+ */
+type WithOrder = { attributions: { orderTotal: string | null }[]; orderMeta: unknown };
+const metaOrder = (s: WithOrder): { n: number; total: number } => {
+  const m = (s.orderMeta ?? {}) as { orderNumber?: string; orderTotal?: string };
+  return m.orderNumber ? { n: 1, total: parseFloat(m.orderTotal ?? "0") || 0 } : { n: 0, total: 0 };
+};
+const ordersOf = (s: WithOrder): number => s.attributions.length || metaOrder(s).n;
+const revenueOf = (s: WithOrder): number =>
+  s.attributions.length
+    ? s.attributions.reduce((n, a) => n + parseFloat(a.orderTotal ?? "0"), 0)
+    : metaOrder(s).total;
+
 export const loader = async ({ params, request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
 
@@ -50,13 +66,8 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
   const completions = sessions.filter((s) => s.completedAt).length;
   const emails = sessions.filter((s) => s.emailEnc).length;
   const resultsViewed = sessions.filter((s) => s.recommendations.length > 0).length;
-  const orders = sessions.reduce((n, s) => n + s.attributions.length, 0);
-  const revenue = sessions.reduce(
-    (sum, s) =>
-      sum +
-      s.attributions.reduce((n, a) => n + parseFloat(a.orderTotal ?? "0"), 0),
-    0,
-  );
+  const orders = sessions.reduce((n, s) => n + ordersOf(s), 0);
+  const revenue = sessions.reduce((sum, s) => sum + revenueOf(s), 0);
 
   // Funnel per question: views (view_step) vs answers per step id.
   const events = await db.event.findMany({
@@ -93,11 +104,7 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
     const vSessions = sessions.filter((s) => s.variantLabel === label);
     const vCompletions = vSessions.filter((s) => s.completedAt).length;
     const vEmails = vSessions.filter((s) => s.emailEnc).length;
-    const vRevenue = vSessions.reduce(
-      (sum, s) =>
-        sum + s.attributions.reduce((n, a) => n + parseFloat(a.orderTotal ?? "0"), 0),
-      0,
-    );
+    const vRevenue = vSessions.reduce((sum, s) => sum + revenueOf(s), 0);
     return {
       label,
       starts: vSessions.length,
@@ -151,7 +158,7 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
     const byChannel = new Map<string, { orders: number; revenue: number }>();
     for (const s of sessions) {
       const answer = s.answers.find((a) => a.questionId === channelQuestion);
-      if (!answer || s.attributions.length === 0) continue;
+      if (!answer || ordersOf(s) === 0) continue;
       const value = answer.value as { value?: string | string[] };
       const picked = Array.isArray(value.value)
         ? value.value
@@ -160,11 +167,8 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
           : [];
       for (const p of picked) {
         const entry = byChannel.get(p) ?? { orders: 0, revenue: 0 };
-        entry.orders += s.attributions.length;
-        entry.revenue += s.attributions.reduce(
-          (n, a) => n + parseFloat(a.orderTotal ?? "0"),
-          0,
-        );
+        entry.orders += ordersOf(s);
+        entry.revenue += revenueOf(s);
         byChannel.set(p, entry);
       }
     }
@@ -197,195 +201,255 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
   };
 };
 
+const money = (v: string | number): string =>
+  `$${Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+function Metric(props: { label: string; value: string | number; hint?: string }) {
+  return (
+    <s-box padding="base" border="base" borderRadius="base" background="base">
+      <s-stack gap="small-200">
+        <s-text color="subdued">{props.label}</s-text>
+        <span style={{ fontSize: 24, fontWeight: 650, lineHeight: 1.1 }}>{props.value}</span>
+        {props.hint ? <s-text color="subdued">{props.hint}</s-text> : null}
+      </s-stack>
+    </s-box>
+  );
+}
+
+function Bar(props: { pct: number; tone?: "base" | "critical" }) {
+  return (
+    <div
+      style={{
+        height: 8,
+        borderRadius: 4,
+        background: "var(--s-color-bg-surface-secondary, #e3e3e3)",
+        overflow: "hidden",
+        minWidth: 80,
+      }}
+    >
+      <div
+        style={{
+          width: `${Math.max(0, Math.min(100, props.pct))}%`,
+          height: "100%",
+          background: props.tone === "critical" ? "#c70a24" : "#303030",
+        }}
+      />
+    </div>
+  );
+}
+
 export default function Analytics() {
+  const csv = useCsvDownload();
   const { quiz, filters, kpis, funnel, breakdowns, variantComparison, revenueByChannel } =
     useLoaderData<typeof loader>();
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
 
-  const setFilter = (key: string, value: string) => {
+  const setFilter = (key: string, value: string): void => {
     const next = new URLSearchParams(searchParams);
     if (value) next.set(key, value);
     else next.delete(key);
-    return `?${next.toString()}`;
+    void navigate(`?${next.toString()}`);
   };
 
+  const sel = (e: Event): string => (e.currentTarget as unknown as { value?: string }).value ?? "";
+  const isSurvey = quiz.type === "survey";
+
   return (
-    <s-page heading={`Analytics — ${quiz.name}`}>
-      <s-link slot="aside" href={`/app/quizzes/${quiz.id}`}>
-        ← Editor
+    <s-page heading={`Analytics · ${quiz.name}`} inlineSize="large">
+      <s-link slot="breadcrumb-actions" href={`/app/quizzes/${quiz.id}`}>
+        {quiz.name}
       </s-link>
+      <s-button slot="secondary-actions" icon="export" loading={csv.busy === "quiz"} onClick={() => void csv.run("quiz", `/app/quizzes/${quiz.id}/export`, `${quiz.slug}.csv`)}>
+        Export CSV
+      </s-button>
 
-      <s-section heading="Filters">
-        <s-stack direction="inline" gap="base">
-          {[7, 30, 90].map((d) => (
-            <s-link key={d} href={setFilter("days", String(d))}>
-              {d}d{filters.days === d ? " ✓" : ""}
-            </s-link>
-          ))}
-          <span> | </span>
-          <s-link href={setFilter("variant", "")}>all variants</s-link>
-          {variantComparison.map((v) => (
-            <s-link key={v.label} href={setFilter("variant", v.label)}>
-              {v.label}
-              {filters.variant === v.label ? " ✓" : ""}
-            </s-link>
-          ))}
-          <span> | </span>
-          <s-link href={setFilter("device", "")}>all devices</s-link>
-          {["mobile", "desktop", "tablet"].map((d) => (
-            <s-link key={d} href={setFilter("device", d)}>
-              {d}
-              {filters.device === d ? " ✓" : ""}
-            </s-link>
-          ))}
-        </s-stack>
+      <s-section padding="base">
+        <s-grid gridTemplateColumns="repeat(3, 1fr)" gap="base">
+          <s-select
+            label="Date range"
+            value={String(filters.days)}
+            onChange={(e: Event) => setFilter("days", sel(e))}
+          >
+            <s-option value="7">Last 7 days</s-option>
+            <s-option value="30">Last 30 days</s-option>
+            <s-option value="90">Last 90 days</s-option>
+          </s-select>
+          <s-select
+            label="Variant"
+            value={filters.variant}
+            onChange={(e: Event) => setFilter("variant", sel(e))}
+          >
+            <s-option value="">All variants</s-option>
+            {variantComparison.map((v) => (
+              <s-option key={v.label} value={v.label}>
+                Variant {v.label}
+              </s-option>
+            ))}
+          </s-select>
+          <s-select
+            label="Device"
+            value={filters.device}
+            onChange={(e: Event) => setFilter("device", sel(e))}
+          >
+            <s-option value="">All devices</s-option>
+            <s-option value="mobile">Mobile</s-option>
+            <s-option value="desktop">Desktop</s-option>
+            <s-option value="tablet">Tablet</s-option>
+          </s-select>
+        </s-grid>
       </s-section>
 
-      <s-section heading="KPIs">
-        <s-box padding="base" borderWidth="base" borderRadius="base" background="subdued">
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <tbody>
-              <tr>
-                <td>Starts</td>
-                <td>{kpis.starts}</td>
-                <td>Completion rate</td>
-                <td>{kpis.completionRate}%</td>
-                <td>Emails captured</td>
-                <td>
-                  {kpis.emails} ({kpis.emailCaptureRate}%)
-                </td>
-              </tr>
-              <tr>
-                <td>Results viewed</td>
-                <td>{kpis.resultsViewed}</td>
-                <td>Attributed orders</td>
-                <td>{kpis.orders}</td>
-                <td>Revenue (attributed)</td>
-                <td>${kpis.revenue}</td>
-              </tr>
-              <tr>
-                <td>Revenue per start</td>
-                <td>${kpis.revenuePerStart}</td>
-                <td />
-                <td />
-                <td />
-                <td />
-              </tr>
-            </tbody>
-          </table>
-        </s-box>
+      <s-section heading="Overview">
+        <s-grid gridTemplateColumns="repeat(4, 1fr)" gap="base">
+          <Metric label="Starts" value={kpis.starts} />
+          <Metric
+            label="Completion rate"
+            value={`${kpis.completionRate}%`}
+            hint={`${kpis.completions} completed`}
+          />
+          <Metric
+            label="Emails captured"
+            value={kpis.emails}
+            hint={`${kpis.emailCaptureRate}% of starts`}
+          />
+          <Metric label="Results viewed" value={kpis.resultsViewed} />
+          <Metric label="Attributed orders" value={kpis.orders} />
+          <Metric label="Attributed revenue" value={money(kpis.revenue)} />
+          <Metric label="Revenue per start" value={money(kpis.revenuePerStart)} />
+        </s-grid>
       </s-section>
 
-      {variantComparison.length > 0 && (
-        <s-section heading="A/B comparison">
-          <s-box padding="base" borderWidth="base" borderRadius="base" background="subdued">
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead>
-                <tr style={{ textAlign: "left" }}>
-                  <th>Variant</th>
-                  <th>Starts</th>
-                  <th>Completions</th>
-                  <th>Completion rate</th>
-                  <th>Email capture</th>
-                  <th>Revenue</th>
-                </tr>
-              </thead>
-              <tbody>
-                {variantComparison.map((v) => (
-                  <tr key={v.label}>
-                    <td>{v.label}</td>
-                    <td>{v.starts}</td>
-                    <td>{v.completions}</td>
-                    <td>{v.completionRate}%</td>
-                    <td>{v.emailCaptureRate}%</td>
-                    <td>${v.revenue}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </s-box>
-        </s-section>
-      )}
-
-      <s-section heading="Funnel per question (drop-off)">
-        <s-box padding="base" borderWidth="base" borderRadius="base" background="subdued">
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr style={{ textAlign: "left" }}>
-                <th>Question</th>
-                <th>Views</th>
-                <th>Answered</th>
-                <th>Drop-off</th>
-              </tr>
-            </thead>
-            <tbody>
-              {funnel.map((f) => (
-                <tr key={f.title}>
-                  <td>{f.title}</td>
-                  <td>{f.views}</td>
-                  <td>{f.answered}</td>
-                  <td>{f.dropOffPct}%</td>
-                </tr>
+      {variantComparison.length > 0 ? (
+        <s-section heading="A/B comparison" padding="none">
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Variant</s-table-header>
+              <s-table-header format="numeric">Starts</s-table-header>
+              <s-table-header format="numeric">Completions</s-table-header>
+              <s-table-header format="numeric">Completion rate</s-table-header>
+              <s-table-header format="numeric">Email capture</s-table-header>
+              <s-table-header format="numeric">Revenue</s-table-header>
+            </s-table-header-row>
+            <s-table-body>
+              {variantComparison.map((v) => (
+                <s-table-row key={v.label}>
+                  <s-table-cell>
+                    <s-text type="strong">Variant {v.label}</s-text>
+                  </s-table-cell>
+                  <s-table-cell>{v.starts}</s-table-cell>
+                  <s-table-cell>{v.completions}</s-table-cell>
+                  <s-table-cell>{v.completionRate}%</s-table-cell>
+                  <s-table-cell>{v.emailCaptureRate}%</s-table-cell>
+                  <s-table-cell>{money(v.revenue)}</s-table-cell>
+                </s-table-row>
               ))}
-            </tbody>
-          </table>
-        </s-box>
-      </s-section>
-
-      {revenueByChannel.length > 0 && (
-        <s-section heading="Revenue / AOV by answer (first option question)">
-          <s-box padding="base" borderWidth="base" borderRadius="base" background="subdued">
-            <table style={{ width: "100%", borderCollapse: "collapse" }}>
-              <thead>
-                <tr style={{ textAlign: "left" }}>
-                  <th>Answer</th>
-                  <th>Orders</th>
-                  <th>Revenue</th>
-                  <th>AOV</th>
-                </tr>
-              </thead>
-              <tbody>
-                {revenueByChannel.map((c) => (
-                  <tr key={c.channel}>
-                    <td>{c.channel}</td>
-                    <td>{c.orders}</td>
-                    <td>${c.revenue.toFixed(2)}</td>
-                    <td>${c.aov.toFixed(2)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </s-box>
+            </s-table-body>
+          </s-table>
         </s-section>
-      )}
+      ) : null}
 
-      <s-section heading="Answer breakdowns">
-        {breakdowns.length === 0 ? (
-          <s-paragraph>No option questions answered yet.</s-paragraph>
+      <s-section heading="Drop-off per question" padding="none">
+        {funnel.length === 0 ? (
+          <s-box padding="base">
+            <s-paragraph color="subdued">
+              No data yet. Funnel appears once the {isSurvey ? "survey" : "quiz"} is
+              published and has views.
+            </s-paragraph>
+          </s-box>
         ) : (
-          breakdowns.map((b) => (
-            <s-box key={b.question} padding="base" borderWidth="base" borderRadius="base">
-              <s-heading>{b.question}</s-heading>
-              <table style={{ width: "100%" }}>
-                <tbody>
-                  {b.options.map((o) => (
-                    <tr key={o.label}>
-                      <td>{o.label}</td>
-                      <td>{o.count}</td>
-                    </tr>
-                  ))}
-                  {b.otherCount > 0 && (
-                    <tr>
-                      <td>Other</td>
-                      <td>{b.otherCount}</td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </s-box>
-          ))
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Question</s-table-header>
+              <s-table-header format="numeric">Views</s-table-header>
+              <s-table-header format="numeric">Answered</s-table-header>
+              <s-table-header>Answer rate</s-table-header>
+              <s-table-header format="numeric">Drop-off</s-table-header>
+            </s-table-header-row>
+            <s-table-body>
+              {funnel.map((f) => (
+                <s-table-row key={f.title}>
+                  <s-table-cell>{f.title}</s-table-cell>
+                  <s-table-cell>{f.views}</s-table-cell>
+                  <s-table-cell>{f.answered}</s-table-cell>
+                  <s-table-cell>
+                    <Bar pct={100 - f.dropOffPct} />
+                  </s-table-cell>
+                  <s-table-cell>
+                    <s-badge
+                      tone={f.dropOffPct >= 50 ? "critical" : f.dropOffPct >= 25 ? "warning" : "success"}
+                    >
+                      {f.dropOffPct}%
+                    </s-badge>
+                  </s-table-cell>
+                </s-table-row>
+              ))}
+            </s-table-body>
+          </s-table>
         )}
       </s-section>
+
+      {revenueByChannel.length > 0 ? (
+        <s-section heading="Revenue by answer" padding="none">
+          <s-table>
+            <s-table-header-row>
+              <s-table-header listSlot="primary">Answer</s-table-header>
+              <s-table-header format="numeric">Orders</s-table-header>
+              <s-table-header format="numeric">Revenue</s-table-header>
+              <s-table-header format="numeric">AOV</s-table-header>
+            </s-table-header-row>
+            <s-table-body>
+              {revenueByChannel.map((c) => (
+                <s-table-row key={c.channel}>
+                  <s-table-cell>{c.channel}</s-table-cell>
+                  <s-table-cell>{c.orders}</s-table-cell>
+                  <s-table-cell>{money(c.revenue)}</s-table-cell>
+                  <s-table-cell>{money(c.aov)}</s-table-cell>
+                </s-table-row>
+              ))}
+            </s-table-body>
+          </s-table>
+        </s-section>
+      ) : null}
+
+      {breakdowns.length === 0 ? (
+        <s-section heading="Answer breakdowns">
+          <s-paragraph color="subdued">No option questions have been answered yet.</s-paragraph>
+        </s-section>
+      ) : (
+        breakdowns.map((b) => {
+          const total = b.options.reduce((n, o) => n + o.count, 0) + b.otherCount;
+          return (
+            <s-section key={b.question} heading={b.question} padding="none">
+              <s-table>
+                <s-table-header-row>
+                  <s-table-header listSlot="primary">Answer</s-table-header>
+                  <s-table-header format="numeric">Responses</s-table-header>
+                  <s-table-header>Share</s-table-header>
+                </s-table-header-row>
+                <s-table-body>
+                  {[...b.options, ...(b.otherCount > 0 ? [{ label: "Other", count: b.otherCount }] : [])].map(
+                    (o) => (
+                      <s-table-row key={o.label}>
+                        <s-table-cell>{o.label}</s-table-cell>
+                        <s-table-cell>{o.count}</s-table-cell>
+                        <s-table-cell>
+                          <s-stack direction="inline" gap="small-200" alignItems="center">
+                            <Bar pct={total ? (o.count / total) * 100 : 0} />
+                            <s-text color="subdued">
+                              {total ? Math.round((o.count / total) * 100) : 0}%
+                            </s-text>
+                          </s-stack>
+                        </s-table-cell>
+                      </s-table-row>
+                    ),
+                  )}
+                </s-table-body>
+              </s-table>
+            </s-section>
+          );
+        })
+      )}
     </s-page>
   );
 }

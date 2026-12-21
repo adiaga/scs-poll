@@ -2,3 +2,4 @@
 # Minimal format per https://shopify.dev/docs/apps/build/online-store/theme-app-extensions/configuration
 name = "SCS Quiz"
 type = "theme"
+uid = "6380bcc5-6e7b-eac3-3054-8ae535cdd49447d5351d"

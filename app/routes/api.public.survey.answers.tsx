@@ -3,8 +3,10 @@ import { fromJson, toJsonInput } from "../lib/prismaJson";
 import { badRequest, noContent, preflight, readJson, tooManyRequests } from "../lib/publicApi";
 import { limitByIp } from "../lib/rateLimit";
 import { verifySurveyToken } from "../lib/surveyToken";
-import type { QuizDefinition, SurveyAnswerSubmission } from "../types/quiz";
+import type { AnswerValue, QuizDefinition, SurveyAnswerSubmission } from "../types/quiz";
+import { nextAfterStep } from "../lib/quizEngine";
 import {
+  enrichSessionFromOrder,
   findOrCreateSurveySession,
   getLiveQuiz,
 } from "../lib/publicQuiz";
@@ -51,13 +53,15 @@ export async function action({ request }: ActionFunctionArgs) {
   if (!found || found.quiz.type !== "survey") return badRequest("Survey not found or not live");
   const def = fromJson<QuizDefinition>(found.version.definition);
 
-  const session = await findOrCreateSurveySession(
+  const created = await findOrCreateSurveySession(
     found.quiz,
     found.version,
     def,
     body.shop,
     body.orderId,
   );
+  // Save the buyer's customer id / email / phone from the order (once).
+  const session = await enrichSessionFromOrder(created, body.shop, body.orderId);
 
   await db.answer.upsert({
     where: {
@@ -75,6 +79,26 @@ export async function action({ request }: ActionFunctionArgs) {
     data: { sessionId: session.id, type: "answer", stepId: body.stepId },
   });
 
+  // The checkout extension only reports answers, so derive "views" for the
+  // analytics funnel: an answered step was viewed, and so is the step the
+  // respondent lands on next (which makes drop-off per question meaningful).
+  const answersSoFar = await db.answer.findMany({ where: { sessionId: session.id } });
+  const next = nextAfterStep(
+    def,
+    body.stepId,
+    answersSoFar.map((a) => ({ questionId: a.questionId, answer: a.value as unknown as AnswerValue })),
+  );
+  const viewedStepIds = [body.stepId, ...(next?.type === "step" ? [next.stepId] : [])];
+  for (const stepId of viewedStepIds) {
+    const seen = await db.event.findFirst({
+      where: { sessionId: session.id, type: "view_step", stepId },
+      select: { id: true },
+    });
+    if (!seen) {
+      await db.event.create({ data: { sessionId: session.id, type: "view_step", stepId } });
+    }
+  }
+
   // Is this the last required question? Fire Completed SCS Survey when a
   // contact is known (matched via orders/create webhook or a quiz lead).
   const answers = await db.answer.findMany({ where: { sessionId: session.id } });
@@ -82,9 +106,15 @@ export async function action({ request }: ActionFunctionArgs) {
     .filter((s) => s.type === "question" && s.required)
     .map((s) => (s.type === "question" ? s.questionId : null))
     .filter((q): q is string => q !== null);
-  const allRequiredAnswered = requiredIds.every((q) =>
-    answers.some((a) => a.questionId === q),
-  );
+  // Surveys with branching: complete once every question on the path the
+  // respondent actually took is answered (skipped branches never count).
+  // Surveys without logic keep the "all required answered" rule.
+  const allRequiredAnswered = def.logic?.length
+    ? surveyPathComplete(
+        def,
+        answers.map((a) => ({ questionId: a.questionId, answer: a.value as unknown as AnswerValue })),
+      )
+    : requiredIds.every((q) => answers.some((a) => a.questionId === q));
 
   if (allRequiredAnswered && !session.completedAt) {
     await db.quizSession.update({
@@ -117,4 +147,19 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 
   return noContent();
+}
+
+function surveyPathComplete(
+  def: QuizDefinition,
+  answers: { questionId: string; answer: AnswerValue }[],
+): boolean {
+  const answered = new Set(answers.map((a) => a.questionId));
+  let step: QuizDefinition["steps"][number] | undefined = def.steps[0];
+  for (let guard = 0; step && guard < def.steps.length + 1; guard++) {
+    if (step.type === "question" && !answered.has(step.questionId)) return false;
+    const next = nextAfterStep(def, step.id, answers);
+    if (!next || next.type === "end") return true;
+    step = def.steps.find((s) => s.id === next.stepId);
+  }
+  return false;
 }

@@ -38,7 +38,9 @@ export async function action({ request }: ActionFunctionArgs) {
             id
           }
         }`,
-      { variables: { id: body.orderId } },
+      // Checkout UI extensions expose gid://shopify/OrderIdentity/<n>; the Admin API
+      // only resolves gid://shopify/Order/<n> (same numeric id).
+      { variables: { id: body.orderId.replace("/OrderIdentity/", "/Order/") } },
     );
     const orderBody = (await response.json()) as {
       data?: { order?: { id: string } | null };

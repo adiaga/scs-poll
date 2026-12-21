@@ -101,6 +101,9 @@ model QuizSession {
   browser          String?
   country          String?
   ipHash           String?
+  // Order details saved with a survey answer (Zigpoll "response metadata"):
+  // order number/total/currency, line items, discount codes, tags, location, ...
+  orderMeta        Json?
   answers          Answer[]
   events           Event[]
   recommendations   Recommendation[]
@@ -171,4 +174,23 @@ model ConsentLog {
   ts                 DateTime    @default(now())
 
   @@index([sessionId])
+}
+
+/// Scheduled CSV exports (Zigpoll "Scheduled Exports"). Accessed via raw SQL in app/lib/exports.server.ts.
+model ScheduledExport {
+  id          String    @id @default(cuid())
+  shop        String
+  quizId      String
+  frequency   String    @default("weekly") // daily | weekly
+  weekday     Int       @default(1) // 0=Sun
+  hour        Int       @default(7) // 0-23 local to tzOffsetMin
+  tzOffsetMin Int       @default(0) // minutes ahead of UTC
+  lastDays    Int       @default(21)
+  columns     Json?
+  recipients  Json      @default("[]")
+  includePii  Boolean   @default(false)
+  enabled     Boolean   @default(true)
+  lastRunAt   DateTime?
+  lastStatus  String?
+  createdAt   DateTime  @default(now())
 }

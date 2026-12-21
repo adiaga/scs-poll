@@ -1,5 +1,6 @@
 import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
-import { useLoaderData, useSearchParams } from "react-router";
+import { useEffect, useRef } from "react";
+import { useLoaderData, useNavigate, useSearchParams } from "react-router";
 import { authenticate } from "../shopify.server";
 import { boundary } from "@shopify/shopify-app-react-router/server";
 import db from "../db.server";
@@ -41,59 +42,65 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
 export default function QuizPreview() {
   const data = useLoaderData<typeof loader>();
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
   const frame = searchParams.get("frame") === "mobile" ? "mobile" : "desktop";
-
   const width = frame === "mobile" ? 390 : 960;
+  const hostRef = useRef<HTMLDivElement>(null);
+
+  // The storefront runtime mounts itself into [data-scs-quiz] on load. Do it
+  // only after React has hydrated, otherwise hydration resets the container
+  // and the quiz disappears.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    (window as unknown as Record<string, unknown>).__SCS_QUIZ_PREVIEW_DEFINITION__ = JSON.parse(
+      data.definitionJson,
+    );
+    host.innerHTML = "";
+    const mount = document.createElement("div");
+    mount.setAttribute("data-scs-quiz", "");
+    mount.setAttribute("data-preview", "true");
+    mount.setAttribute("data-slug", data.quiz.slug);
+    host.appendChild(mount);
+    const script = document.createElement("script");
+    script.src = `/quiz-runtime.js?t=${Date.now()}`;
+    document.body.appendChild(script);
+    return () => {
+      script.remove();
+      host.innerHTML = "";
+    };
+  }, [data.definitionJson, data.quiz.slug, frame]);
 
   return (
-    <s-page heading={`Preview — ${data.quiz.name}`}>
-      <s-stack slot="aside" direction="block" gap="base">
-        <s-link href={`/app/quizzes/${data.quiz.id}`}>← Editor</s-link>
-        <s-stack direction="inline" gap="base">
-          <s-link href={`?frame=mobile`}>Mobile{frame === "mobile" ? " ✓" : ""}</s-link>
-          <s-link href={`?frame=desktop`}>
-            Desktop{frame === "desktop" ? " ✓" : ""}
-          </s-link>
-        </s-stack>
-        <s-box padding="base" borderWidth="base" borderRadius="base">
-          <s-stack direction="block" gap="base">
-            <s-text>
-              Previewing DRAFT v{data.version}
-              {data.publishedAt ? ` (live: v${data.version - 1} territory)` : ""}
-            </s-text>
-            <s-text>
-              Preview mode: no sessions, answers, events, Klaviyo or analytics
-              are written. Product results render at runtime on the storefront.
-            </s-text>
-          </s-stack>
-        </s-box>
-      </s-stack>
+    <s-page heading={`Preview · ${data.quiz.name}`}>
+      <s-link slot="breadcrumb-actions" href={`/app/quizzes/${data.quiz.id}`}>
+        {data.quiz.name}
+      </s-link>
+      <s-button
+        slot="secondary-actions"
+        icon={frame === "mobile" ? "desktop" : "mobile"}
+        onClick={() => void navigate(`?frame=${frame === "mobile" ? "desktop" : "mobile"}`)}
+      >
+        {frame === "mobile" ? "Desktop view" : "Mobile view"}
+      </s-button>
 
-      <s-section heading={`Draft v${data.version} — ${frame} frame`}>
+      <s-banner tone="info" heading={`Previewing draft v${data.version}`}>
+        Preview mode writes nothing: no sessions, answers, events, Klaviyo or
+        analytics. Product results are loaded on the storefront at runtime.
+      </s-banner>
+
+      <s-section>
         <div
           style={{
             margin: "0 auto",
             maxWidth: width,
             border: "1px solid #d0d0d0",
-            borderRadius: 12,
-            padding: 8,
+            borderRadius: 16,
+            padding: 12,
             background: "#fff",
           }}
         >
-          <script
-            type="application/json"
-            id="scs-preview-definition"
-            dangerouslySetInnerHTML={{ __html: data.definitionJson }}
-          />
-          <script
-            dangerouslySetInnerHTML={{
-              __html:
-                "window.__SCS_QUIZ_PREVIEW_DEFINITION__ = JSON.parse(" +
-                "document.getElementById('scs-preview-definition').textContent);",
-            }}
-          />
-          <div data-scs-quiz data-preview="true" data-slug={data.quiz.slug}></div>
-          <script src="/quiz-runtime.js" defer></script>
+          <div ref={hostRef} suppressHydrationWarning />
         </div>
       </s-section>
     </s-page>

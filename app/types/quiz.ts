@@ -398,6 +398,12 @@ export interface SurveyDefinition {
   questions: SurveyQuestion[];
   /** Shown after the last answer is submitted. */
   thankYouText?: string;
+  /**
+   * Branching rules (same shape as QuizDefinition.logic; stepId = question
+   * `id`, conditions use `questionId`). First matching rule wins; otherwise
+   * the next question in order is shown.
+   */
+  logic?: LogicRule[];
   /** Optional render gate evaluated by the checkout extension. */
   targeting?: {
     firstOrderOnly?: boolean;

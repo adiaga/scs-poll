@@ -11,6 +11,8 @@ import type {
   SurveyQuestion,
 } from "../types/quiz";
 import type { Quiz, QuizSession, QuizVersion } from "@prisma/client";
+import { encryptPII, hashPII } from "./pii";
+import type { OrderMeta } from "./orderMeta";
 
 /**
  * Shared helpers for the public storefront API (no admin auth).
@@ -137,6 +139,164 @@ export async function findOrCreateSurveySession(
       anonId: `order:${orderId}`,
     },
   });
+}
+
+/**
+ * Saves the buyer's customer id, email, phone and order details on a survey
+ * session (looked up from the order via the Admin API; email/phone stored
+ * encrypted). Best effort: never throws, and runs once per session.
+ */
+export async function enrichSessionFromOrder(
+  session: QuizSession,
+  shop: string,
+  orderId: string,
+): Promise<QuizSession> {
+  if (session.shopifyCustomerId && session.emailEnc && session.phoneEnc && session.orderMeta) {
+    return session;
+  }
+  try {
+    const { admin } = await shopify.unauthenticated.admin(shop);
+    const response = await admin.graphql(
+      `#graphql
+        query orderContact($id: ID!) {
+          order(id: $id) {
+            name
+            confirmationNumber
+            createdAt
+            email
+            phone
+            tags
+            discountCodes
+            sourceName
+            totalPriceSet { shopMoney { amount currencyCode } }
+            totalShippingPriceSet { shopMoney { amount } }
+            lineItems(first: 20) { nodes { title quantity sku } }
+            shippingAddress { name phone city province provinceCode zip country countryCodeV2 }
+            customer { id email phone firstName lastName numberOfOrders amountSpent { amount } }
+            customerJourneySummary {
+              daysToConversion
+              firstVisit {
+                landingPage referrerUrl source sourceType sourceDescription
+                utmParameters { source medium campaign content term }
+              }
+            }
+          }
+        }`,
+      // Checkout extensions give gid://shopify/OrderIdentity/<n>; Admin wants Order.
+      { variables: { id: orderId.replace("/OrderIdentity/", "/Order/") } },
+    );
+    const body = (await response.json()) as { data?: { order?: AdminOrderContact | null } };
+    const order = body.data?.order;
+    if (!order) return session;
+
+    const email = (order.email || order.customer?.email || "").trim().toLowerCase();
+    const phone = (order.phone || order.customer?.phone || order.shippingAddress?.phone || "").trim();
+    const visit = order.customerJourneySummary?.firstVisit;
+    const utm = visit?.utmParameters;
+    const meta: OrderMeta = {
+      orderNumber: order.name,
+      confirmationNumber: order.confirmationNumber ?? undefined,
+      orderTotal: order.totalPriceSet?.shopMoney?.amount,
+      currencyCode: order.totalPriceSet?.shopMoney?.currencyCode,
+      shippingPaid: order.totalShippingPriceSet?.shopMoney?.amount,
+      discountCodes: order.discountCodes ?? [],
+      tags: order.tags ?? [],
+      source: order.sourceName ?? undefined,
+      lineItems: (order.lineItems?.nodes ?? []).map((l) => ({
+        title: l.title,
+        quantity: l.quantity,
+        sku: l.sku,
+      })),
+      name: order.shippingAddress?.name ?? undefined,
+      firstName: order.customer?.firstName ?? undefined,
+      lastName: order.customer?.lastName ?? undefined,
+      city: order.shippingAddress?.city ?? undefined,
+      province: order.shippingAddress?.province ?? undefined,
+      provinceCode: order.shippingAddress?.provinceCode ?? undefined,
+      zip: order.shippingAddress?.zip ?? undefined,
+      country: order.shippingAddress?.country ?? undefined,
+      countryCode: order.shippingAddress?.countryCodeV2 ?? undefined,
+      ordersCount: order.customer?.numberOfOrders ? Number(order.customer.numberOfOrders) : undefined,
+      totalSpent: order.customer?.amountSpent?.amount,
+      daysToConversion: order.customerJourneySummary?.daysToConversion ?? undefined,
+      attributionSource: visit?.source ?? undefined,
+      attributionSourceType: visit?.sourceType ?? undefined,
+      attributionSourceDescription: visit?.sourceDescription ?? undefined,
+      landingPage: visit?.landingPage ?? undefined,
+      referrerUrl: visit?.referrerUrl ?? undefined,
+      placedAt: order.createdAt,
+    };
+    return await db.quizSession.update({
+      where: { id: session.id },
+      data: {
+        shopifyCustomerId: order.customer?.id ?? session.shopifyCustomerId,
+        emailEnc: email ? encryptPII(email) : session.emailEnc,
+        emailHash: email ? hashPII(email) : session.emailHash,
+        phoneEnc: phone ? encryptPII(phone) : session.phoneEnc,
+        orderMeta: meta as unknown as object,
+        country: session.country ?? meta.countryCode ?? null,
+        utmSource: session.utmSource ?? utm?.source ?? null,
+        utmMedium: session.utmMedium ?? utm?.medium ?? null,
+        utmCampaign: session.utmCampaign ?? utm?.campaign ?? null,
+        utmContent: session.utmContent ?? utm?.content ?? null,
+        utmTerm: session.utmTerm ?? utm?.term ?? null,
+        landingUrl: session.landingUrl ?? visit?.landingPage ?? null,
+        referrer: session.referrer ?? visit?.referrerUrl ?? null,
+      },
+    });
+  } catch {
+    return session;
+  }
+}
+
+interface AdminOrderContact {
+  name?: string;
+  confirmationNumber?: string | null;
+  createdAt?: string;
+  email?: string | null;
+  phone?: string | null;
+  tags?: string[];
+  discountCodes?: string[];
+  sourceName?: string | null;
+  totalPriceSet?: { shopMoney?: { amount: string; currencyCode: string } };
+  totalShippingPriceSet?: { shopMoney?: { amount: string } };
+  lineItems?: { nodes: { title: string; quantity: number; sku?: string | null }[] };
+  shippingAddress?: {
+    name?: string | null;
+    phone?: string | null;
+    city?: string | null;
+    province?: string | null;
+    provinceCode?: string | null;
+    zip?: string | null;
+    country?: string | null;
+    countryCodeV2?: string | null;
+  } | null;
+  customer?: {
+    id: string;
+    email?: string | null;
+    phone?: string | null;
+    firstName?: string | null;
+    lastName?: string | null;
+    numberOfOrders?: string | number | null;
+    amountSpent?: { amount: string } | null;
+  } | null;
+  customerJourneySummary?: {
+    daysToConversion?: number | null;
+    firstVisit?: {
+      landingPage?: string | null;
+      referrerUrl?: string | null;
+      source?: string | null;
+      sourceType?: string | null;
+      sourceDescription?: string | null;
+      utmParameters?: {
+        source?: string | null;
+        medium?: string | null;
+        campaign?: string | null;
+        content?: string | null;
+        term?: string | null;
+      } | null;
+    } | null;
+  } | null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -274,6 +434,7 @@ export function surveyDefinitionFrom(def: QuizDefinition): SurveyDefinition | nu
     title: intro && intro.type === "intro" ? intro.title : undefined,
     description: intro && intro.type === "intro" ? intro.subtitle : undefined,
     questions,
+    logic: (def.logic ?? []).filter((r) => r.action.type === "goto" || r.action.type === "end"),
     thankYouText:
       def.endScreens.find((e) => e.type === "thankyou")?.subtitle ?? "Thanks for your feedback!",
   };

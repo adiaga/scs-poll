@@ -1,326 +1,262 @@
-import type {
-  ActionFunctionArgs,
-  HeadersFunction,
-  LoaderFunctionArgs,
-} from "react-router";
-import { Form, redirect, useFetcher, useLoaderData } from "react-router";
-import { authenticate } from "../shopify.server";
+import type { HeadersFunction, LoaderFunctionArgs } from "react-router";
+import { useLoaderData, useNavigate, useRouteError } from "react-router";
 import { boundary } from "@shopify/shopify-app-react-router/server";
-import db from "../db.server";
-import { sweepAbandonedQuiz } from "../lib/abandoned";
+import { authenticate } from "../shopify.server";
+import { isAdmin } from "../lib/roles";
+import { useCsvDownload } from "../lib/downloadCsv";
+import { loadDashboard } from "../lib/dashboard.server";
 
 /**
- * /app — quiz/survey list (docs.md §5.1) with 7-day starts/completions,
- * plus the abandoned-quiz sweep action (docs.md §5.6: fires after 30 min
- * idle when an email is known; triggered from the admin until a cron exists).
+ * /app — Dashboard (Zigpoll "Dashboard" parity): engagement KPIs with
+ * sparklines, responses per day, "How customers found you" donut with
+ * revenue, "Said vs tracked", "No tracked source" and recent responses.
  */
 export const loader = async ({ request }: LoaderFunctionArgs) => {
   await authenticate.admin(request);
-
-  const quizzes = await db.quiz.findMany({
-    orderBy: { createdAt: "desc" },
-    include: {
-      versions: { orderBy: { version: "desc" }, take: 1 },
-      _count: { select: { versions: true } },
-    },
-  });
-
-  const since = new Date(Date.now() - 7 * 86400_000);
-  const stats = await db.quizSession.groupBy({
-    by: ["quizId"],
-    where: { startedAt: { gte: since } },
-    _count: { id: true },
-  });
-  const completions = await db.quizSession.groupBy({
-    by: ["quizId"],
-    where: { startedAt: { gte: since }, completedAt: { not: null } },
-    _count: { id: true },
-  });
-
-  return {
-    quizzes: quizzes.map((q) => ({
-      id: q.id,
-      name: q.name,
-      slug: q.slug,
-      type: q.type,
-      status: q.status,
-      placement: q.placement,
-      latestVersion: q.versions[0]?.version ?? 0,
-      published: q.versions[0]?.publishedAt != null,
-      starts: stats.find((s) => s.quizId === q.id)?._count.id ?? 0,
-      completions: completions.find((c) => c.quizId === q.id)?._count.id ?? 0,
-    })),
-  };
+  const url = new URL(request.url);
+  const admin = await isAdmin(request);
+  const dash = await loadDashboard({ recentQuizId: url.searchParams.get("quiz") ?? "", includePii: admin });
+  return dash;
 };
 
-export const action = async ({ request }: ActionFunctionArgs) => {
-  const { admin, session } = await authenticate.admin(request);
-  const form = await request.formData();
-  const intent = String(form.get("intent"));
-
-  if (intent === "create") {
-    const name = String(form.get("name") ?? "").trim();
-    const type = String(form.get("type") ?? "quiz");
-    if (!name) return { error: "Name is required" };
-    const slug = `${type}-${Date.now().toString(36)}`;
-    await db.quiz.create({
-      data: {
-        shop: session.shop,
-        name,
-        slug,
-        type,
-        placement: type === "survey" ? "thank_you" : "page",
-        createdBy: session.shop,
-        versions: {
-          create: {
-            version: 1,
-            definition: defaultDefinition(name, type),
-            mapping: type === "quiz" ? defaultMapping() : undefined,
-          },
-        },
-      },
-    });
-    return redirect("/app");
+const PALETTE = ["#2a6fdb", "#f59e5b", "#2fa84f", "#6b6f76", "#8b5cf6", "#e0457b", "#0ea5a4"];
+function fmtMoney(v: string, cur?: string): string {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return v;
+  try {
+    return new Intl.NumberFormat(undefined, { style: "currency", currency: cur || "USD" }).format(n);
+  } catch {
+    return n.toFixed(2);
   }
+}
+const nf = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+const card: React.CSSProperties = { border: "1px solid #d5dbe4", borderRadius: 12, background: "#fff", padding: 14 };
+const pill: React.CSSProperties = { border: "1px solid #b8c0cc", borderRadius: 8, padding: "1px 8px", fontSize: 12, marginRight: 8, whiteSpace: "nowrap" };
 
-  if (intent === "sweep_abandoned") {
-    // Shared with the cron route /api/cron/abandoned (docs.md §5.6).
-    const swept = await sweepAbandonedQuiz();
-    return { swept };
-  }
-
-  return { error: "Unknown action" };
-};
-
-function defaultDefinition(name: string, type: string) {
-  return type === "quiz"
-    ? {
-        schemaVersion: 1,
-        steps: [
-          { id: "intro", type: "intro", title: name, ctaLabel: "Start" },
-          {
-            id: "q1",
-            type: "question",
-            questionId: "q1",
-            questionType: "single",
-            title: "Your first question",
-            required: true,
-            options: [
-              { id: "a", label: "Option A" },
-              { id: "b", label: "Option B" },
-            ],
-          },
-        ],
-        logic: [],
-        endScreens: [
-          { id: "end", type: "thankyou", title: "Thanks!" },
-        ],
-        settings: {
-          progressStyle: "bar",
-          allowBack: true,
-          resumeDays: 7,
-          capture: {
-            mode: "gate_skip",
-            emailRequired: true,
-            klaviyo: {},
-            consentText: "Email me exclusive offers and news.",
-            smsConsentText:
-              "By checking this box you agree to receive SMS at the number provided. Msg & data rates may apply. Reply STOP to cancel, HELP for help.",
-          },
-          ga4: true,
-          defaultEndScreenId: "end",
-          variants: [],
-        },
-        theme: {},
-      }
-    : {
-        schemaVersion: 1,
-        steps: [
-          {
-            id: "q1",
-            type: "question",
-            questionId: "q1",
-            questionType: "single",
-            title: "How did you hear about us?",
-            required: true,
-            options: [
-              { id: "tiktok", label: "TikTok" },
-              { id: "instagram", label: "Instagram" },
-              { id: "search", label: "Google/Search" },
-              { id: "friend", label: "Friend or family" },
-            ],
-            otherOption: { label: "Other" },
-          },
-          {
-            id: "q2",
-            type: "question",
-            questionId: "q2",
-            questionType: "text",
-            title: "What made you buy today?",
-            required: false,
-            placeholder: "Tell us what tipped you over the line",
-          },
-        ],
-        logic: [],
-        endScreens: [
-          { id: "end", type: "thankyou", title: "Thanks for your feedback!" },
-        ],
-        settings: {
-          progressStyle: "text",
-          allowBack: true,
-          resumeDays: 7,
-          capture: {
-            mode: "off",
-            emailRequired: false,
-            klaviyo: {},
-            consentText: "",
-            smsConsentText: "",
-          },
-          ga4: false,
-          defaultEndScreenId: "end",
-          variants: [],
-        },
-        theme: {},
-      };
+function trend(v: number, p: number): string {
+  if (!p) return v ? "new" : "";
+  const d = Math.round(((v - p) / p) * 100);
+  return `${d >= 0 ? "↑" : "↓"} ${Math.abs(d)}%`;
 }
 
-function defaultMapping() {
-  return {
-    mode: "rules",
-    rules: [],
-    maxResults: 3,
-    tieBreak: "manual",
-  };
+function Spark({ values, color }: { values: number[]; color: string }) {
+  const W = 160, H = 34, max = Math.max(1, ...values);
+  const pts = values.map((v, i) => `${(i / Math.max(1, values.length - 1)) * W},${H - 2 - (v / max) * (H - 6)}`);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" height={H} preserveAspectRatio="none">
+      <polygon points={`0,${H} ${pts.join(" ")} ${W},${H}`} fill={color} opacity="0.12" />
+      <polyline points={pts.join(" ")} fill="none" stroke={color} strokeWidth="1.8" />
+    </svg>
+  );
 }
 
-export default function Index() {
-  const { quizzes } = useLoaderData<typeof loader>();
-  const fetcher = useFetcher<typeof action>();
+function Donut({ parts }: { parts: { value: number; color: string }[] }) {
+  const total = parts.reduce((n, p) => n + p.value, 0) || 1;
+  let acc = 0;
+  const R = 40, C = 2 * Math.PI * R;
+  return (
+    <svg viewBox="0 0 100 100" width="130" height="130" role="img" aria-label="Distribution">
+      {parts.map((p, i) => {
+        const len = (p.value / total) * C;
+        const el = (
+          <circle key={i} cx="50" cy="50" r={R} fill="none" stroke={p.color} strokeWidth="18"
+            strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-acc} transform="rotate(-90 50 50)" />
+        );
+        acc += len;
+        return el;
+      })}
+    </svg>
+  );
+}
+
+function AreaChart({ days, values }: { days: string[]; values: number[] }) {
+  const W = 700, H = 190, pl = 34, pb = 22, pt = 8, pr = 6;
+  const max = Math.max(1, ...values);
+  const x = (i: number): number => pl + (i / Math.max(1, values.length - 1)) * (W - pl - pr);
+  const y = (v: number): number => pt + (1 - v / max) * (H - pt - pb);
+  const pts = values.map((v, i) => `${x(i)},${y(v)}`);
+  const every = Math.ceil(days.length / 5);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} width="100%" role="img" aria-label="Responses per day">
+      {[0, Math.round(max / 2), max].map((t) => (
+        <g key={t}>
+          <line x1={pl} x2={W - pr} y1={y(t)} y2={y(t)} stroke="#e6e9ee" strokeDasharray="3 3" />
+          <text x={pl - 6} y={y(t) + 4} fontSize="10" textAnchor="end" fill="#6d7175">{t}</text>
+        </g>
+      ))}
+      <polygon points={`${x(0)},${y(0)} ${pts.join(" ")} ${x(values.length - 1)},${y(0)}`} fill="#2a6fdb" opacity="0.12" />
+      <polyline points={pts.join(" ")} fill="none" stroke="#2a6fdb" strokeWidth="2" />
+      {days.map((d, i) => i % every === 0 ? (
+        <text key={d} x={x(i)} y={H - 5} fontSize="10" textAnchor="middle" fill="#6d7175">{d.slice(5)}</text>
+      ) : null)}
+    </svg>
+  );
+}
+
+export default function Dashboard() {
+  const d = useLoaderData<typeof loader>();
+  const navigate = useNavigate();
+  const csv = useCsvDownload();
+  const kp = [
+    { label: "ANSWERS", k: d.kpis.answers, color: "#2a6fdb" },
+    { label: "WRITE-INS", k: d.kpis.writeIns, color: "#e0457b" },
+    { label: "PARTICIPANTS", k: d.kpis.participants, color: "#2fa84f" },
+  ];
+  const ch = d.channel;
+  const top = ch?.options.slice(0, 4) ?? [];
+  const otherCount = (ch?.options.slice(4) ?? []).reduce((n, o) => n + o.count, 0);
+  const donutParts = [
+    ...top.map((o, i) => ({ value: o.count, color: PALETTE[i]! })),
+    ...(otherCount ? [{ value: otherCount, color: "#c9ced6" }] : []),
+  ];
+  const val = (e: Event): string => (e.currentTarget as unknown as { value?: string }).value ?? "";
 
   return (
-    <s-page heading="Quizzes &amp; Surveys">
-      <s-button
-        slot="primary-action"
-        onClick={() => {
-          const name = prompt("Name for the new quiz or survey?");
-          if (!name) return;
-          const type = confirm("OK = quiz, Cancel = survey") ? "quiz" : "survey";
-          fetcher.submit(
-            { intent: "create", name, type },
-            { method: "POST" },
-          );
-        }}
-      >
-        Create
+    <s-page heading="Dashboard" inlineSize="large">
+      <s-button slot="primary-action" variant="primary" href="/app/quizzes">New survey</s-button>
+      <s-button slot="secondary-actions" icon="export" loading={csv.busy === "all"}
+        onClick={() => void csv.run("all", "/app/export", "quizzes-and-surveys.csv")}>
+        Export to CSV
       </s-button>
 
-      <s-section heading="One engine, two jobs">
-        <s-paragraph>
-          Quiz funnels (product recommendations + email/SMS capture) and surveys
-          (post-purchase, NPS, HDYHAU) built on one engine. Storefront runtime,
-          thank-you survey extension and analytics all run off the same data
-          store.
-        </s-paragraph>
+      <s-section heading="Explore engagement across surveys">
+        <div style={{ display: "grid", gridTemplateColumns: "minmax(0,1fr) minmax(0,1.1fr)", gap: 16 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0,1fr))", gap: 10, alignContent: "start" }}>
+            {kp.map((c) => (
+              <div key={c.label} style={card}>
+                <div style={{ fontSize: 11, fontWeight: 600, letterSpacing: 0.4 }}>{c.label}</div>
+                <div style={{ fontSize: 26, fontWeight: 700 }}>
+                  {nf.format(c.k.value)}{" "}
+                  <span style={{ fontSize: 11, color: "#1a7f37", background: "#e6f4ea", borderRadius: 6, padding: "1px 5px" }}>
+                    {trend(c.k.value, c.k.previous)}
+                  </span>
+                </div>
+                <Spark values={c.k.spark} color={c.color} />
+              </div>
+            ))}
+            <div style={{ ...card, gridColumn: "1 / -1", background: "#f4f3fb", borderColor: "#c9c4ee" }}>
+              <div style={{ fontWeight: 600, marginBottom: 4 }}>Insight</div>
+              <div style={{ fontSize: 13 }}>
+                {ch && ch.options[0]
+                  ? `"${ch.options[0].label}" is the top answer to "${ch.title}" (${ch.options[0].share}% of ${ch.answers} answers in the last 30 days).`
+                  : "Answers will appear here once customers complete a survey."}
+              </div>
+            </div>
+          </div>
+          <div style={card}>
+            <div style={{ fontSize: 11, fontWeight: 600, color: "#2a6fdb" }}>RESPONSES <span style={{ color: "#6d7175" }}>{d.totalResponses} / ∞</span></div>
+            <AreaChart days={d.days} values={d.responsesPerDay} />
+            <div style={{ fontSize: 12, color: "#6d7175" }}>Responses / Day · last 30 days</div>
+          </div>
+        </div>
       </s-section>
 
-      {fetcher.data && "error" in fetcher.data && fetcher.data.error ? (
-        <s-banner tone="critical">{fetcher.data.error}</s-banner>
-      ) : null}
+      <s-section heading="What customers are telling you">
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0,1fr))", gap: 14 }}>
+          <div style={card}>
+            <div style={{ fontWeight: 600 }}>How customers found you</div>
+            <div style={{ fontSize: 12, color: "#6d7175", marginBottom: 8 }}>{ch?.answers ?? 0} answers · last 30 days</div>
+            {ch && ch.options.length ? (
+              <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
+                <Donut parts={donutParts} />
+                <div style={{ flex: 1, fontSize: 13 }}>
+                  {top.map((o, i) => (
+                    <div key={o.key} style={{ display: "flex", justifyContent: "space-between", gap: 6, padding: "3px 0", borderBottom: `2px solid ${PALETTE[i]}22` }}>
+                      <span><b>{o.count}</b> {o.label}</span>
+                      <span style={{ color: "#6d7175" }}>{o.revenue ? `${ch.currency} ${nf.format(o.revenue)} · ` : ""}{o.share}%</span>
+                    </div>
+                  ))}
+                  {otherCount ? <div style={{ color: "#9aa0a8", padding: "3px 0" }}>{otherCount} other channels</div> : null}
+                </div>
+              </div>
+            ) : <s-text color="subdued">No answers yet.</s-text>}
+          </div>
 
-      <s-section heading="All quizzes &amp; surveys">
-        <s-box
-          padding="base"
-          borderWidth="base"
-          borderRadius="base"
-          background="subdued"
-        >
-          <table style={{ width: "100%", borderCollapse: "collapse" }}>
-            <thead>
-              <tr style={{ textAlign: "left" }}>
-                <th>Name</th>
-                <th>Type</th>
-                <th>Status</th>
-                <th>Placement</th>
-                <th>Starts (7d)</th>
-                <th>Completions (7d)</th>
-                <th>Version</th>
-              </tr>
-            </thead>
-            <tbody>
-              {quizzes.map((q) => (
-                <tr key={q.id}>
-                  <td>
-                    <s-link href={`/app/quizzes/${q.id}`}>{q.name}</s-link>
-                  </td>
-                  <td>
-                    <s-text>{q.type}</s-text>
-                  </td>
-                  <td>
-                    <s-badge
-                      tone={
-                        q.status === "live"
-                          ? "success"
-                          : q.status === "paused"
-                            ? "warning"
-                            : q.status === "draft"
-                              ? "neutral"
-                              : "critical"
-                      }
-                    >
-                      {q.status}
-                      {q.type === "quiz" && !q.published ? " (unpublished)" : ""}
-                    </s-badge>
-                  </td>
-                  <td>
-                    <s-text>{q.placement}</s-text>
-                  </td>
-                  <td>
-                    <s-text>{q.starts}</s-text>
-                  </td>
-                  <td>
-                    <s-text>{q.completions}</s-text>
-                  </td>
-                  <td>
-                    <s-text>v{q.latestVersion}</s-text>
-                  </td>
-                </tr>
-              ))}
-              {quizzes.length === 0 && (
-                <tr>
-                  <td colSpan={7}>
-                    <s-paragraph>
-                      No quizzes yet. Use Create to add one, or run{" "}
-                      <code>npm run db:seed</code> for the Pet Suite quiz and
-                      HDYHAU survey examples.
-                    </s-paragraph>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </s-box>
+          <div style={card}>
+            <div style={{ fontWeight: 600 }}>Said vs tracked</div>
+            <div style={{ fontSize: 12, color: "#6d7175", marginBottom: 8 }}>{d.saidVsTracked.orders} orders · last 30 days</div>
+            {d.saidVsTracked.rows.length && d.saidVsTracked.hasTracking ? (
+              <table style={{ width: "100%", fontSize: 13, borderCollapse: "collapse" }}>
+                <thead><tr style={{ color: "#6d7175", textAlign: "left" }}><th>Channel</th><th>Said</th><th>Tracked</th><th>Gap</th></tr></thead>
+                <tbody>
+                  {d.saidVsTracked.rows.slice(0, 6).map((r) => (
+                    <tr key={r.channel}>
+                      <td>{r.channel}</td><td>{r.said}%</td><td>{r.tracked}%</td>
+                      <td style={{ color: r.gap >= 0 ? "#1a7f37" : "#b42318" }}>{r.gap >= 0 ? "+" : ""}{r.gap}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : <s-text color="subdued">{d.saidVsTracked.orders ? "Shopify has no tracked source for these orders yet, so there is nothing to compare." : "Needs responses linked to orders."}</s-text>}
+          </div>
+
+          <div style={card}>
+            <div style={{ fontWeight: 600 }}>No tracked source</div>
+            <div style={{ fontSize: 12, color: "#6d7175", marginBottom: 8 }}>
+              {d.noTracked.orders} orders · {d.noTracked.total ? Math.round((d.noTracked.orders / d.noTracked.total) * 100) : 0}% of compared orders
+            </div>
+            {d.noTracked.options.length ? d.noTracked.options.slice(0, 6).map((o, i) => (
+              <div key={o.label} style={{ display: "flex", justifyContent: "space-between", fontSize: 13, padding: "3px 0", borderBottom: `2px solid ${PALETTE[i % 7]}22` }}>
+                <span><b>{o.count}</b> {o.label}</span>
+              </div>
+            )) : <s-text color="subdued">Every order had a tracked source.</s-text>}
+          </div>
+        </div>
       </s-section>
 
-      <s-section heading="Maintenance">
+      <s-section heading="Recent responses">
+        <div style={{ marginBottom: 10, maxWidth: 320 }}>
+          <s-select label="Survey" value={d.recentQuizId}
+            onChange={(e: Event) => void navigate(`?quiz=${val(e)}`)}>
+            <s-option value="" selected={!d.recentQuizId}>All surveys</s-option>
+            {d.surveys.map((s) => (
+              <s-option key={s.id} value={s.id} selected={s.id === d.recentQuizId}>{s.name}</s-option>
+            ))}
+          </s-select>
+        </div>
+        {d.recent.length === 0 ? <s-text color="subdued">No responses yet.</s-text> : (
+          <div style={{ display: "flex", gap: 12, overflowX: "auto", paddingBottom: 8 }}>
+            {d.recent.map((r) => (
+              <div key={r.id} style={{ ...card, minWidth: 380, maxWidth: 380, maxHeight: 250, overflowY: "auto" }}>
+                <div style={{ fontSize: 11, color: "#6d7175", textAlign: "right" }}>
+                  {new Date(r.submittedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}
+                </div>
+                {Object.entries(r.answers).filter(([, v]) => v).map(([qid, v]) => (
+                  <div key={qid} style={{ margin: "4px 0", fontSize: 13 }}>
+                    <span style={pill}>{(d.questionTitles[qid] ?? qid).slice(0, 26)}{(d.questionTitles[qid] ?? qid).length > 26 ? "…" : ""}</span>{v}
+                  </div>
+                ))}
+                <div style={{ borderTop: "1px solid #e6e9ee", marginTop: 8, paddingTop: 6, fontSize: 13, color: "#555" }}>
+                  {([
+                    ["Customer Email", r.email],
+                    ["Order Number", r.meta.orderNumber],
+                    ["Order Total", r.meta.orderTotal ? fmtMoney(r.meta.orderTotal, r.meta.currencyCode) : undefined],
+                    ["Currency Code", r.meta.currencyCode],
+                    ["Country", r.meta.country],
+                    ["Attribution Source", r.meta.attributionSource],
+                  ] as [string, string | undefined][]).filter(([, v]) => v).map(([k, v]) => (
+                    <div key={k} style={{ margin: "3px 0" }}><span style={pill}>{k}</span>{v}</div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </s-section>
+
+      <s-section heading="Analyze individual surveys">
         <s-stack direction="inline" gap="base">
-          <Form method="post">
-            <input type="hidden" name="intent" value="sweep_abandoned" />
-            <s-button type="submit">Sweep abandoned quizzes</s-button>
-          </Form>
-          {fetcher.data && "swept" in fetcher.data ? (
-            <s-text>Fired {fetcher.data.swept} abandoned events.</s-text>
-          ) : null}
+          <s-link href="/app/insights">Open Insights (per-question charts)</s-link>
+          <s-link href="/app/responses">Open Responses (answers table)</s-link>
+          <s-link href="/app/quizzes">Manage surveys</s-link>
         </s-stack>
-        <s-paragraph>
-          Fires the Abandoned SCS Quiz Klaviyo event for sessions idle over 30
-          minutes with a captured email (docs.md §5.6). Run it until a cron is
-          wired.
-        </s-paragraph>
       </s-section>
     </s-page>
   );
 }
 
-export const headers: HeadersFunction = (headersArgs) => {
-  return boundary.headers(headersArgs);
-};
+export function ErrorBoundary() {
+  return boundary.error(useRouteError());
+}
+
+export const headers: HeadersFunction = (headersArgs) => boundary.headers(headersArgs);

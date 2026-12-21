@@ -3,6 +3,10 @@
     {
       "path": "/api/cron/abandoned",
       "schedule": "*/30 * * * *"
+    },
+    {
+      "path": "/api/cron/exports",
+      "schedule": "0 * * * *"
     }
   ]
 }

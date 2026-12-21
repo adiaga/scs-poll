@@ -33,6 +33,7 @@
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import type { VNode } from "preact";
 import type { SettingsRecord, SurveyContext } from "./api";
+import { nextQuestionIndex } from "./branching";
 import { getChoices, hashString, OTHER_ID } from "./choices";
 import { fetchSurveyDefinition, fetchSurveyToken, submitSurveyAnswer } from "./surveyClient";
 import { evaluateTargeting, parseOrderTotal, type TargetingResult } from "./targeting";
@@ -128,6 +129,10 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
   /** Signed submit token (docs.md §5.11); reused for every answer of this order. */
   const [token, setToken] = useState<string | null>(null);
   const [index, setIndex] = useState(0);
+  /** Answers given so far (questionId -> answer) for branching rules. */
+  const [answers, setAnswers] = useState<Map<string, AnswerValue>>(() => new Map());
+  /** How many questions the respondent has seen (progress text with branching). */
+  const [shown, setShown] = useState(1);
   const [draft, setDraft] = useState<QuestionDraft>(emptyDraft);
 
   const { orderId, shopDomain, storage } = context;
@@ -206,14 +211,22 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
     }
   }, [context.orderId, context.storage, slug]);
 
-  const advance = useCallback(() => {
-    const questions = survey?.questions ?? [];
-    if (index + 1 < questions.length) {
-      setIndex(index + 1);
-    } else {
-      finish();
-    }
-  }, [index, survey, finish]);
+  const advance = useCallback(
+    (question: SurveyQuestion, answer: AnswerValue) => {
+      if (!survey) return;
+      const updated = new Map(answers);
+      updated.set(question.questionId, answer);
+      setAnswers(updated);
+      const next = nextQuestionIndex(survey, index, updated);
+      if (next === null) {
+        finish();
+      } else {
+        setShown((n) => n + 1);
+        setIndex(next);
+      }
+    },
+    [index, survey, answers, finish],
+  );
 
   const questions = survey?.questions ?? [];
   const question: SurveyQuestion | undefined = questions[index];
@@ -255,7 +268,6 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
   }
 
   if (phase !== "active" || !survey || !question) {
-    // Loading, misconfigured, survey not live, or fetch failed: render null.
     return null;
   }
 
@@ -270,29 +282,33 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
   const otherSelected = draft.selectedValues.includes(OTHER_ID);
 
   const submitChoiceAnswer = (optionId: string): void => {
-    recordAnswer(question, { value: optionId });
-    advance();
+    const answer: AnswerValue = { value: optionId };
+    recordAnswer(question, answer);
+    advance(question, answer);
   };
 
   const submitOtherAnswer = (): void => {
     const otherText = draft.otherText.trim();
-    recordAnswer(question, { value: OTHER_ID, otherText: otherText || undefined });
-    advance();
+    const answer: AnswerValue = { value: OTHER_ID, otherText: otherText || undefined };
+    recordAnswer(question, answer);
+    advance(question, answer);
   };
 
   const submitMultiAnswer = (): void => {
     const selected = draft.selectedValues;
     const otherText = draft.otherText.trim();
-    recordAnswer(question, {
+    const answer: AnswerValue = {
       value: selected,
       otherText: selected.includes(OTHER_ID) ? otherText || undefined : undefined,
-    });
-    advance();
+    };
+    recordAnswer(question, answer);
+    advance(question, answer);
   };
 
   const submitTextAnswer = (): void => {
-    recordAnswer(question, { value: draft.textValue.trim() });
-    advance();
+    const answer: AnswerValue = { value: draft.textValue.trim() };
+    recordAnswer(question, answer);
+    advance(question, answer);
   };
 
   const handleContinue = (): void => {
@@ -396,7 +412,9 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
         */}
         <s-banner tone="info">
           <s-text>
-            Question {index + 1} of {questions.length}
+            {survey.logic?.length
+              ? `Question ${shown}`
+              : `Question ${index + 1} of ${questions.length}`}
           </s-text>
         </s-banner>
 
