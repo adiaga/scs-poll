@@ -18,6 +18,17 @@ import {
 
 type AnswersByQuestion = Map<string, AnswerValue>;
 
+/**
+ * Stored Answer rows → engine records. `Answer.value` already holds the whole
+ * AnswerValue ({ value, otherText }), so it must not be wrapped again.
+ */
+export function toAnswerRecords(rows: { questionId: string; value: unknown }[]): AnswerRecord[] {
+  return rows.map((r) => ({
+    questionId: r.questionId,
+    answer: (r.value ?? { value: null }) as AnswerValue,
+  }));
+}
+
 function toMap(answers: AnswerRecord[]): AnswersByQuestion {
   return new Map(answers.map((a) => [a.questionId, a.answer]));
 }

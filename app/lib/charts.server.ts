@@ -11,23 +11,23 @@ const dayKey = (d: Date): string => d.toISOString().slice(0, 10);
 export function channelOf(label: string): string {
   const l = label.toLowerCase();
   const rules: [RegExp, string][] = [
-    [/facebook|meta/, "Facebook"],
+    [/facebook|\bmeta\b/, "Facebook"],
     [/instagram/, "Instagram"],
     [/tiktok|tik tok/, "TikTok"],
     [/youtube/, "YouTube"],
     [/google|bing|duck ?duck|search|yahoo|safari/, "Search"],
     [/email|newsletter|klaviyo/, "Email"],
-    [/sms|text/, "SMS"],
+    [/\bsms\b|\btexts?\b/, "SMS"],
     [/friend|family|word of mouth|referr/, "Word of mouth"],
     [/chatgpt|gemini|copilot|claude|perplexity|\bai\b/, "AI assistant"],
     [/snapchat/, "Snapchat"],
     [/pinterest/, "Pinterest"],
     [/reddit/, "Reddit"],
-    [/ad\b|ads\b|advert/, "Online ad"],
+    [/\bads?\b|advert/, "Online ad"],
     [/store|retail/, "Retail store"],
     [/review|affiliate|blog/, "Reviews & affiliates"],
     [/previous|existing|returning|customer/, "Existing customer"],
-    [/other/, "Other"],
+    [/\bother\b/, "Other"],
   ];
   return rules.find(([re]) => re.test(l))?.[1] ?? label;
 }
@@ -122,7 +122,7 @@ export async function loadCharts(opts: {
     if (isCur) answeredSessions += 1;
     const w = opts.metric === "revenue" ? orderTotal(s) : 1;
     for (const key of keys) {
-      const label = labelOf.get(key) ?? key;
+      const label = labelOf.get(key) ?? (key === "__other__" ? "Other" : key);
       const ser = seriesMap.get(label) ?? { label, total: 0, values: buckets.map(() => 0), previous: buckets.map(() => 0) };
       const i = bucketOf(s.startedAt, isCur ? start : prevStart);
       if (i >= 0 && i < bucketCount) (isCur ? ser.values : ser.previous)[i]! += w;

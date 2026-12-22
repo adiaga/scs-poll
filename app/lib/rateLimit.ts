@@ -31,28 +31,24 @@ async function upstashFixedWindow(
   capacity: number,
   windowSec: number,
 ): Promise<RateLimitResult> {
-  try {
-    const res = await fetch(`${upstashUrl()}/incr`, {
+  // Upstash REST command form: the body is the command as a JSON array.
+  const command = (args: (string | number)[]) =>
+    fetch(upstashUrl()!, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${upstashToken()}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify([`rl:${key}:${Math.floor(Date.now() / 1000 / windowSec)}`]),
+      body: JSON.stringify(args),
     });
+  const windowKey = `rl:${key}:${Math.floor(Date.now() / 1000 / windowSec)}`;
+  try {
+    const res = await command(["INCR", windowKey]);
     if (!res.ok) return { ok: true, retryAfterSec: 0 }; // fail open
-    const body = (await res.json()) as { result: string };
-    const count = parseInt(body.result, 10);
+    const count = Number(((await res.json()) as { result: number | string }).result);
     if (count === 1) {
-      // Set the window expiry once per window.
-      void fetch(`${upstashUrl()}/expire`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${upstashToken()}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(["rl:${key}", String(windowSec * 2)]),
-      }).catch(() => {});
+      // Set the window expiry once per window (whole seconds, at least 1).
+      await command(["EXPIRE", windowKey, Math.max(1, Math.ceil(windowSec * 2))]);
     }
     if (count > capacity) {
       return { ok: false, retryAfterSec: windowSec };

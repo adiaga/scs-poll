@@ -111,11 +111,6 @@ const definition = {
     progressStyle: "text",
     allowBack: true,
     resumeDays: 0,
-    propertyNames: {
-      channel: "ZigPoll_Channel",
-      buy_reason: "ZigPoll_Buy_Reason",
-      memorable_content: "ZigPoll_Memorable_Content",
-    },
     capture: { mode: "off", emailRequired: false, klaviyo: {}, consentText: "", smsConsentText: "" },
     ga4: false,
     defaultEndScreenId: "thanks",

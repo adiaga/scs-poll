@@ -3,6 +3,9 @@ import { badRequest, json, notFound, preflight, readJson, tooManyRequests } from
 import { limitByIp } from "../lib/rateLimit";
 import { signSurveyToken } from "../lib/surveyToken";
 import shopify from "../shopify.server";
+import { getLiveQuiz } from "../lib/publicQuiz";
+import { normalizeOrderId } from "../lib/orderId";
+import { verifyExtensionToken } from "../lib/checkoutToken.server";
 
 /**
  * POST /api/public/survey/token
@@ -22,9 +25,18 @@ export async function action({ request }: ActionFunctionArgs) {
     quizSlug: string;
     orderId: string;
   }>(request);
-  if (!body?.shop || !body.quizSlug || !body.orderId) {
+  if (
+    typeof body?.shop !== "string" || !body.shop ||
+    typeof body.quizSlug !== "string" || !body.quizSlug ||
+    typeof body.orderId !== "string" || !body.orderId
+  ) {
     return badRequest("shop, quizSlug and orderId are required");
   }
+  if (!verifyExtensionToken(request, body.shop)) {
+    return json({ error: "Unauthorized" }, { status: 401 });
+  }
+  const found = await getLiveQuiz(body.quizSlug);
+  if (!found || found.quiz.shop !== body.shop) return notFound("Survey not found or not live");
 
   // The order must exist in this shop — this is the "order id must match the
   // checkout session" check. If the app is not installed on the shop the
@@ -38,9 +50,7 @@ export async function action({ request }: ActionFunctionArgs) {
             id
           }
         }`,
-      // Checkout UI extensions expose gid://shopify/OrderIdentity/<n>; the Admin API
-      // only resolves gid://shopify/Order/<n> (same numeric id).
-      { variables: { id: body.orderId.replace("/OrderIdentity/", "/Order/") } },
+      { variables: { id: normalizeOrderId(body.orderId) } },
     );
     const orderBody = (await response.json()) as {
       data?: { order?: { id: string } | null };

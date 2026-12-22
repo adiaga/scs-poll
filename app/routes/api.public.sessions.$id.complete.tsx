@@ -3,7 +3,7 @@ import { fromJson } from "../lib/prismaJson";
 import { badRequest, json, preflight, readJson, tooManyRequests } from "../lib/publicApi";
 import { limitBySession } from "../lib/rateLimit";
 import type { QuizDefinition, QuizResultsResponse, ResultsMapping } from "../types/quiz";
-import { evalMapping, pipeAnswers, resolveEndScreen } from "../lib/quizEngine";
+import { evalMapping, pipeAnswers, resolveEndScreen, toAnswerRecords } from "../lib/quizEngine";
 import {
   fetchFallbackCollectionProducts,
   fetchProducts,
@@ -50,10 +50,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
 
   const def = fromJson<QuizDefinition>(version.definition);
   const mapping = fromJson<ResultsMapping | null>(version.mapping ?? null);
-  const answers = session.answers.map((a) => ({
-    questionId: a.questionId,
-    answer: { value: a.value as never },
-  }));
+  const answers = toAnswerRecords(session.answers);
 
   const mappingResult = evalMapping(def, mapping, answers);
   const endScreen = resolveEndScreen(

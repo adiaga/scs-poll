@@ -19,7 +19,7 @@ export async function loader({ params, request }: LoaderFunctionArgs) {
   if (!shop) return badRequest("shop query param required");
 
   const found = await getLiveQuiz(params.slug!);
-  if (!found || found.quiz.type !== "survey") return notFound("Survey not found or not live");
+  if (!found || found.quiz.type !== "survey" || found.quiz.shop !== shop) return notFound("Survey not found or not live");
 
   const survey = surveyDefinitionFrom(found.version.definition as never);
   if (!survey) return notFound("Survey has no questions");

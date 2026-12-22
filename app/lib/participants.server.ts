@@ -51,7 +51,7 @@ export async function loadParticipants(f: { quizId: string; q: string }, include
         s.answers.map((a) => {
           const v = ((a.value ?? {}) as { value?: unknown; otherText?: string });
           const lm = labels.get(a.questionId);
-          const lab = (x: unknown): string => lm?.get(String(x)) ?? String(x);
+          const lab = (x: unknown): string => lm?.get(String(x)) ?? (x === "__other__" ? "Other" : String(x));
           const text = Array.isArray(v.value) ? v.value.map(lab).join(", ") : v.value == null ? "" : lab(v.value);
           return { question: a.questionId, answer: v.otherText ? `${text} (${v.otherText})` : text, survey: names.get(s.quizId) ?? "" };
         }),
