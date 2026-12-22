@@ -1,14 +1,16 @@
 import type { ActionFunctionArgs } from "react-router";
 import { authenticate, default as shopify } from "../shopify.server";
 import db from "../db.server";
+import { orderIdVariants } from "../lib/orderId";
+import { toAnswerRecords } from "../lib/quizEngine";
 import { hashPII, encryptPII } from "../lib/pii";
 import { fromJson } from "../lib/prismaJson";
 import {
-  answerProperties,
   klaviyoEventNames,
   sessionRef,
+  surveySyncEnabled,
+  syncSurveyProperties,
   trackEvent,
-  updateProfileProperties,
 } from "../lib/klaviyo";
 import type { QuizDefinition } from "../types/quiz";
 
@@ -56,7 +58,7 @@ async function syncSurveySessionEmail(
 ): Promise<void> {
   // Survey sessions keyed by order id; fill in the buyer email if missing.
   const sessions = await db.quizSession.findMany({
-    where: { orderId: orderGid, shop },
+    where: { orderId: { in: orderIdVariants(orderGid) }, shop },
     include: { answers: true },
   });
   for (const session of sessions) {
@@ -66,7 +68,7 @@ async function syncSurveySessionEmail(
       data: { emailEnc: encryptPII(email), emailHash: hashPII(email) },
     });
 
-    if (!session.completedAt || !process.env.KLAVIYO_PRIVATE_API_KEY) continue;
+    if (!session.completedAt || !surveySyncEnabled()) continue;
 
     const quiz = await db.quiz.findUnique({ where: { id: session.quizId } });
     const version = await db.quizVersion.findUnique({
@@ -75,14 +77,8 @@ async function syncSurveySessionEmail(
     const def = version
       ? fromJson<QuizDefinition>(version.definition)
       : null;
-    const answerRecords = session.answers.map((a) => ({
-      questionId: a.questionId,
-      answer: { value: a.value as never },
-    }));
-    void updateProfileProperties(
-      email,
-      answerProperties(quiz?.name ?? "survey", answerRecords, def?.settings?.propertyNames),
-    ).catch(() => {});
+    const answerRecords = toAnswerRecords(session.answers);
+    void syncSurveyProperties(email, def, answerRecords).catch(() => {});
     void trackEvent({
       name: klaviyoEventNames.surveyComplete,
       email,

@@ -16,8 +16,11 @@ export async function sweepAbandonedQuiz(limit = 100): Promise<number> {
   if (!process.env.KLAVIYO_PRIVATE_API_KEY) return 0;
 
   const idleBefore = new Date(Date.now() - 30 * 60_000);
+  // Surveys have an email too, but are not quizzes: never report them.
+  const surveys = await db.quiz.findMany({ where: { type: "survey" }, select: { id: true } });
   const candidates = await db.quizSession.findMany({
     where: {
+      quizId: { notIn: surveys.map((s) => s.id) },
       completedAt: null,
       abandonedFiredAt: null,
       emailEnc: { not: null },

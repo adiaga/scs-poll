@@ -38,7 +38,8 @@ export default function App() {
         <s-link href="/app/quizzes">Surveys</s-link>
         <s-link href="/app/participants">Participants</s-link>
         <s-link href="/app/responses">Table</s-link>
-        <s-link href="/app/exports">Scheduled Exports</s-link>
+        {/* Scheduled Exports is hidden for now; uncomment to bring it back. */}
+        {/* <s-link href="/app/exports">Scheduled Exports</s-link> */}
         <s-link href="/app/charts">Charts</s-link>
         <s-link href="/app/insights">Insights</s-link>
       </s-app-nav>

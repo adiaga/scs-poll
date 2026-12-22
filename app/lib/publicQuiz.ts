@@ -13,6 +13,7 @@ import type {
 import type { Quiz, QuizSession, QuizVersion } from "@prisma/client";
 import { encryptPII, hashPII } from "./pii";
 import type { OrderMeta } from "./orderMeta";
+import { normalizeOrderId, orderIdVariants } from "./orderId";
 
 /**
  * Shared helpers for the public storefront API (no admin auth).
@@ -127,7 +128,7 @@ export async function findOrCreateSurveySession(
   orderId: string,
 ): Promise<QuizSession> {
   const existing = await db.quizSession.findFirst({
-    where: { quizId: quiz.id, orderId },
+    where: { quizId: quiz.id, orderId: { in: orderIdVariants(orderId) } },
   });
   if (existing) return existing;
   return db.quizSession.create({
@@ -183,7 +184,7 @@ export async function enrichSessionFromOrder(
           }
         }`,
       // Checkout extensions give gid://shopify/OrderIdentity/<n>; Admin wants Order.
-      { variables: { id: orderId.replace("/OrderIdentity/", "/Order/") } },
+      { variables: { id: normalizeOrderId(orderId) } },
     );
     const body = (await response.json()) as { data?: { order?: AdminOrderContact | null } };
     const order = body.data?.order;
@@ -434,6 +435,7 @@ export function surveyDefinitionFrom(def: QuizDefinition): SurveyDefinition | nu
     title: intro && intro.type === "intro" ? intro.title : undefined,
     description: intro && intro.type === "intro" ? intro.subtitle : undefined,
     questions,
+    targeting: def.settings?.targeting,
     logic: (def.logic ?? []).filter((r) => r.action.type === "goto" || r.action.type === "end"),
     thankYouText:
       def.endScreens.find((e) => e.type === "thankyou")?.subtitle ?? "Thanks for your feedback!",

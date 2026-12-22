@@ -4,20 +4,21 @@ import { badRequest, noContent, preflight, readJson, tooManyRequests } from "../
 import { limitByIp } from "../lib/rateLimit";
 import { verifySurveyToken } from "../lib/surveyToken";
 import type { AnswerValue, QuizDefinition, SurveyAnswerSubmission } from "../types/quiz";
-import { nextAfterStep } from "../lib/quizEngine";
+import { nextAfterStep, toAnswerRecords } from "../lib/quizEngine";
 import {
   enrichSessionFromOrder,
   findOrCreateSurveySession,
   getLiveQuiz,
 } from "../lib/publicQuiz";
 import db from "../db.server";
+import { normalizeOrderId } from "../lib/orderId";
 import { decryptPII } from "../lib/pii";
 import {
-  answerProperties,
   klaviyoEventNames,
   sessionRef,
+  surveySyncEnabled,
+  syncSurveyProperties,
   trackEvent,
-  updateProfileProperties,
 } from "../lib/klaviyo";
 
 /**
@@ -42,26 +43,45 @@ export async function action({ request }: ActionFunctionArgs) {
   if (!rl.ok) return tooManyRequests(rl.retryAfterSec);
 
   const body = await readJson<SurveyAnswerSubmission>(request);
-  if (!body?.quizSlug || !body.shop || !body.orderId || !body.questionId || !body.stepId) {
+  const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
+  if (![body?.quizSlug, body?.shop, body?.orderId, body?.questionId, body?.stepId].every(isText) || !body) {
     return badRequest("quizSlug, shop, orderId, questionId and stepId are required");
   }
-  if (!body.token || !verifySurveyToken(body.shop, body.quizSlug, body.orderId, body.token)) {
+  if (!isText(body.token) || !verifySurveyToken(body.shop, body.quizSlug, body.orderId, body.token)) {
     return badRequest("Invalid or missing submit token");
   }
 
   const found = await getLiveQuiz(body.quizSlug);
-  if (!found || found.quiz.type !== "survey") return badRequest("Survey not found or not live");
+  if (!found || found.quiz.type !== "survey" || found.quiz.shop !== body.shop) {
+    return badRequest("Survey not found or not live");
+  }
   const def = fromJson<QuizDefinition>(found.version.definition);
+  if (!def.steps.some((s) => s.type === "question" && s.id === body.stepId && s.questionId === body.questionId)) {
+    return badRequest("Unknown question");
+  }
+  if (!isValidAnswer(body.answer)) return badRequest("Invalid answer");
+  // Stored in one spelling so both checkout pages and the orders webhook match.
+  const orderId = normalizeOrderId(body.orderId);
 
   const created = await findOrCreateSurveySession(
     found.quiz,
     found.version,
     def,
     body.shop,
-    body.orderId,
+    orderId,
   );
   // Save the buyer's customer id / email / phone from the order (once).
-  const session = await enrichSessionFromOrder(created, body.shop, body.orderId);
+  const session = await enrichSessionFromOrder(created, body.shop, orderId);
+
+  // A finished survey can still take its remaining optional questions, but
+  // answers already given are final.
+  if (session.completedAt) {
+    const given = await db.answer.findUnique({
+      where: { sessionId_questionId: { sessionId: session.id, questionId: body.questionId } },
+      select: { id: true },
+    });
+    if (given) return noContent();
+  }
 
   await db.answer.upsert({
     where: {
@@ -124,21 +144,15 @@ export async function action({ request }: ActionFunctionArgs) {
     await db.event.create({ data: { sessionId: session.id, type: "completed" } });
 
     const email = decryptPII(session.emailEnc);
-    if (email && process.env.KLAVIYO_PRIVATE_API_KEY) {
-      const answerRecords = answers.map((a) => ({
-        questionId: a.questionId,
-        answer: { value: a.value as never },
-      }));
-      void updateProfileProperties(
-        email,
-        answerProperties(found.quiz.name, answerRecords, def.settings?.propertyNames),
-      ).catch(() => {});
+    if (email && surveySyncEnabled()) {
+      const answerRecords = toAnswerRecords(answers);
+      void syncSurveyProperties(email, def, answerRecords).catch(() => {});
       void trackEvent({
         name: klaviyoEventNames.surveyComplete,
         email,
         properties: {
           survey: found.quiz.slug,
-          order_id: body.orderId,
+          order_id: orderId,
           order_total: body.orderTotal ?? null,
           session_ref: sessionRef(session.id),
         },
@@ -147,6 +161,14 @@ export async function action({ request }: ActionFunctionArgs) {
   }
 
   return noContent();
+}
+
+function isValidAnswer(answer: unknown): boolean {
+  if (!answer || typeof answer !== "object") return false;
+  const { value, otherText } = answer as { value?: unknown; otherText?: unknown };
+  const short = (v: unknown): boolean => typeof v === "string" && v.length <= 5000;
+  if (otherText != null && !short(otherText)) return false;
+  return short(value) || (Array.isArray(value) && value.length <= 100 && value.every(short));
 }
 
 function surveyPathComplete(

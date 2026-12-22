@@ -87,10 +87,15 @@ export async function fetchSurveyToken(
   shopDomain: string,
   slug: string,
   orderId: string,
+  sessionToken: string,
 ): Promise<string> {
   const response = await fetch(`${appUrl}/api/public/survey/token`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      // Proves the request comes from this shop's checkout / account pages.
+      Authorization: `Bearer ${sessionToken}`,
+    },
     body: JSON.stringify({ shop: shopDomain, quizSlug: slug, orderId }),
   });
   if (!response.ok) {

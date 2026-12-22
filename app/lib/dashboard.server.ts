@@ -120,7 +120,7 @@ export async function loadDashboard(opts: { recentQuizId: string; includePii: bo
     const meta = (s.orderMeta ?? {}) as OrderMeta;
     const a = s.answers.find((x) => x.questionId === firstQ);
     const v = ((a?.value ?? {}) as { value?: unknown }).value;
-    const sayLabel = typeof v === "string" ? (channel?.options.find((o) => o.key === v)?.label ?? v) : "";
+    const sayLabel = typeof v === "string" ? (channel?.options.find((o) => o.key === v)?.label ?? (v === "__other__" ? "Other" : v)) : "";
     if (!meta.orderNumber || !sayLabel) continue;
     orders += 1;
     const track = (meta.attributionSource ?? "").trim();

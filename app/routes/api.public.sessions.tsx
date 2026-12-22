@@ -49,7 +49,16 @@ export async function action({ request }: ActionFunctionArgs) {
     resumed,
     answers: resumed
       ? (session as { answers?: Array<{ stepId: string; questionId: string; value: unknown }> }).answers?.map(
-          (a) => ({ stepId: a.stepId, questionId: a.questionId, value: a.value }),
+          (a) => {
+            // Stored value is { value, otherText }; the runtime expects them flat.
+            const stored = (a.value ?? {}) as { value?: unknown; otherText?: string };
+            return {
+              stepId: a.stepId,
+              questionId: a.questionId,
+              value: stored.value ?? null,
+              otherText: stored.otherText,
+            };
+          },
         ) ?? []
       : [],
   });

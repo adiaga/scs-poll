@@ -115,6 +115,11 @@ export function getGlobalShopify<TView>(): TView {
   return runtimeGlobal.shopify as TView;
 }
 
+/** Shopify session token of the running extension (both targets expose it). */
+export function getSessionToken(): Promise<string> {
+  return getGlobalShopify<{ sessionToken: { get(): Promise<string> } }>().sessionToken.get();
+}
+
 /** Formats a Money value as a plain decimal string (e.g. "129.00"). */
 export function formatMoney(money: Money | undefined): string | undefined {
   if (!money) return undefined;

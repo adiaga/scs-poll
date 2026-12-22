@@ -3,7 +3,7 @@ import { fromJson } from "../lib/prismaJson";
 import { useLoaderData } from "react-router";
 import db from "../db.server";
 import type { QuizDefinition, QuizResultsResponse, ResultsMapping } from "../types/quiz";
-import { evalMapping, pipeAnswers, resolveEndScreen } from "../lib/quizEngine";
+import { evalMapping, pipeAnswers, resolveEndScreen, toAnswerRecords } from "../lib/quizEngine";
 import {
   fetchFallbackCollectionProducts,
   fetchProducts,
@@ -47,10 +47,7 @@ export async function loader({ params }: LoaderFunctionArgs) {
 
   const def = fromJson<QuizDefinition>(version.definition);
   const mapping = fromJson<ResultsMapping | null>(version.mapping ?? null);
-  const answers = session.answers.map((a) => ({
-    questionId: a.questionId,
-    answer: { value: a.value as never },
-  }));
+  const answers = toAnswerRecords(session.answers);
 
   const mappingResult = evalMapping(def, mapping, answers);
   let products: QuizResultsResponse["products"] = [];

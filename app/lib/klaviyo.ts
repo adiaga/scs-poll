@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { AnswerRecord } from "../types/quiz";
+import type { AnswerRecord, QuizDefinition } from "../types/quiz";
 
 /**
  * Server-side Klaviyo integration (docs.md §5.6).
@@ -12,6 +12,8 @@ import type { AnswerRecord } from "../types/quiz";
  */
 
 const API = "https://a.klaviyo.com/api";
+/** Must be a date Klaviyo has published, or every call returns 404. */
+const API_REVISION = "2026-10-15";
 
 function headers(): Record<string, string> {
   const key = process.env.KLAVIYO_PRIVATE_API_KEY;
@@ -19,7 +21,7 @@ function headers(): Record<string, string> {
   return {
     Authorization: `Klaviyo-API-Key ${key}`,
     "Content-Type": "application/json",
-    revision: "2025-04-01",
+    revision: API_REVISION,
   };
 }
 
@@ -64,48 +66,19 @@ export async function trackEvent(event: KlaviyoEvent): Promise<void> {
   });
 }
 
-/** Update custom profile properties on an existing profile (found by email). */
+/**
+ * Sets custom profile properties, creating the profile if needed. One upsert
+ * call: a separate look-up then create races the event call, which creates the
+ * profile for a first-time buyer, and the create then fails with 409.
+ */
 export async function updateProfileProperties(
   email: string,
   properties: Record<string, unknown>,
 ): Promise<void> {
-  if (!enabled() || Object.keys(properties).length === 0) return;
-  try {
-    const filter = encodeURIComponent(`equals(email,"${email}")`);
-    const res = await fetch(`${API}/profiles/?filter=${filter}`, { headers: headers() });
-    if (!res.ok) {
-      console.error(`[klaviyo] profile lookup -> ${res.status}`);
-      return;
-    }
-    const body = (await res.json()) as {
-      data?: Array<{ id: string }>;
-    };
-    const profileId = body.data?.[0]?.id;
-    if (!profileId) {
-      // Profile does not exist yet — create it with properties.
-      await post("/profiles/", {
-        data: {
-          type: "profile",
-          attributes: { email, properties },
-        },
-      });
-      return;
-    }
-    const patch = await fetch(`${API}/profiles/${profileId}`, {
-      method: "PATCH",
-      headers: headers(),
-      body: JSON.stringify({
-        data: {
-          type: "profile",
-          id: profileId,
-          attributes: { properties },
-        },
-      }),
-    });
-    if (!patch.ok) console.error(`[klaviyo] profile patch -> ${patch.status}`);
-  } catch (err) {
-    console.error("[klaviyo] updateProfileProperties failed", err instanceof Error ? err.message : err);
-  }
+  if (Object.keys(properties).length === 0) return;
+  await post("/profile-import/", {
+    data: { type: "profile", attributes: { email, properties } },
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -139,6 +112,45 @@ export function answerProperties(
     props[key] = value;
   }
   return props;
+}
+
+/** Survey profile properties: SCS_Quiz_<questionId>, with option labels as values. */
+export function surveyProperties(
+  definition: QuizDefinition | null,
+  answers: AnswerRecord[],
+): Record<string, string> {
+  const props: Record<string, string> = {};
+  for (const { questionId, answer } of answers) {
+    const step = definition?.steps.find((s) => s.type === "question" && s.questionId === questionId);
+    const options = step?.type === "question" ? (step.options ?? []) : [];
+    const label = (id: string): string =>
+      options.find((o) => o.id === id)?.label ?? (id === "__other__" ? "Other" : id);
+    const value = Array.isArray(answer.value)
+      ? answer.value.map(label).join(", ")
+      : typeof answer.value === "string"
+        ? label(answer.value)
+        : "";
+    const text = [value, answer.otherText].filter(Boolean).join(" — ");
+    if (text) props[`SCS_Quiz_${questionId}`] = text;
+  }
+  return props;
+}
+
+/**
+ * Post-purchase surveys send nothing to Klaviyo (no event, no profile
+ * properties) because Zigpoll does not either. KLAVIYO_SURVEY_SYNC=true
+ * turns both on.
+ */
+export function surveySyncEnabled(): boolean {
+  return process.env.KLAVIYO_SURVEY_SYNC === "true" && enabled();
+}
+
+export async function syncSurveyProperties(
+  email: string,
+  definition: QuizDefinition | null,
+  answers: AnswerRecord[],
+): Promise<void> {
+  await updateProfileProperties(email, surveyProperties(definition, answers));
 }
 
 export const klaviyoEventNames = eventBase;

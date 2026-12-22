@@ -32,7 +32,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "preact/hooks";
 import type { VNode } from "preact";
-import type { SettingsRecord, SurveyContext } from "./api";
+import { getSessionToken, type SettingsRecord, type SurveyContext } from "./api";
 import { nextQuestionIndex } from "./branching";
 import { getChoices, hashString, OTHER_ID } from "./choices";
 import { fetchSurveyDefinition, fetchSurveyToken, submitSurveyAnswer } from "./surveyClient";
@@ -157,7 +157,7 @@ export function SurveyForm({ context }: { readonly context: SurveyContext }) {
       try {
         const [definition, submitToken] = await Promise.all([
           fetchSurveyDefinition(appUrl, slug, shopDomain),
-          fetchSurveyToken(appUrl, shopDomain, slug, orderId),
+          getSessionToken().then((t) => fetchSurveyToken(appUrl, shopDomain, slug, orderId, t)),
         ]);
         if (cancelled) return;
         setSurvey(definition);

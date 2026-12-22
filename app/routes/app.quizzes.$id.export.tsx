@@ -64,8 +64,12 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
       const a = byQuestion.get(questionId);
       if (!a) return "";
       const v = a.value as { value?: unknown; otherText?: string };
-      if (Array.isArray(v.value)) return v.value.join("|");
-      if (typeof v.value === "string") return v.value;
+      const withOther = (text: string) =>
+        [text === "__other__" ? "Other" : text, v.otherText].filter(Boolean).join(" — ");
+      if (Array.isArray(v.value)) {
+        return withOther(v.value.map((x) => (x === "__other__" ? "Other" : x)).join("|"));
+      }
+      if (typeof v.value === "string") return withOther(v.value);
       if (v.value && typeof v.value === "object") return JSON.stringify(v.value);
       return v.otherText ?? "";
     };
@@ -89,8 +93,11 @@ export const loader = async ({ params, request }: LoaderFunctionArgs) => {
     ];
   });
 
-  const escape = (v: string) =>
-    /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+  // Spreadsheet formula-injection guard for free-text values.
+  const escape = (v: string) => {
+    const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
   const csv = [header, ...rows]
     .map((row) => row.map((c) => escape(String(c ?? ""))).join(","))
     .join("\n");

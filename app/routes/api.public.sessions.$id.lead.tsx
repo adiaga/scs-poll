@@ -5,6 +5,7 @@ import type { LeadSubmissionRequest, QuizDefinition } from "../types/quiz";
 import { fromJson } from "../lib/prismaJson";
 import { encryptPII, hashIp, hashPII } from "../lib/pii";
 import db from "../db.server";
+import { toAnswerRecords } from "../lib/quizEngine";
 import {
   answerProperties,
   klaviyoEventNames,
@@ -103,10 +104,7 @@ export async function action({ params, request }: ActionFunctionArgs) {
     });
     const propertyNames =
       (version && fromJson<QuizDefinition>(version.definition).settings?.propertyNames) || undefined;
-    const answers = session.answers.map((a) => ({
-      questionId: a.questionId,
-      answer: { value: a.value as never },
-    }));
+    const answers = toAnswerRecords(session.answers);
     void updateProfileProperties(
       email,
       answerProperties(quiz?.name ?? "quiz", answers, propertyNames),

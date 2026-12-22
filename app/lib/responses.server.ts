@@ -28,7 +28,7 @@ function answerText(value: unknown, labels?: Map<string, string>): string {
   if (value == null) return "";
   const v = value as { value?: unknown; otherText?: string };
   const inner = v.value;
-  const lab = (x: unknown): string => labels?.get(String(x)) ?? String(x);
+  const lab = (x: unknown): string => labels?.get(String(x)) ?? (x === "__other__" ? "Other" : String(x));
   const parts: string[] = [];
   if (Array.isArray(inner)) parts.push(inner.map(lab).join(", "));
   else if (typeof inner === "string" || typeof inner === "number") parts.push(lab(inner));
